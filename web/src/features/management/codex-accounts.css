@@ -1,5 +1,17 @@
-.codex-accounts h2 {
+.codex-accounts-heading {
+  flex: none;
+}
+.codex-accounts-heading h2 {
   margin-bottom: 1rem;
+}
+.codex-accounts {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  scrollbar-gutter: stable;
+  scrollbar-color: #4b555c transparent;
+  padding: 0 6px 6px;
+  margin-inline: -6px;
 }
 .codex-enroll,
 .codex-alias,

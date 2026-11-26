@@ -686,216 +686,225 @@ export function CodexAccounts({ nodes }: { nodes: ComputeNode[] }) {
     active?.windows.find((item) => item.bucket === bucket) ||
     (active && weekly(active));
   return (
-    <div className="management-panel codex-accounts">
-      <div className="modal-symbol">
-        <Fingerprint size={24} />
-      </div>
-      <h2>Codex 账号</h2>
-      <div className="codex-enroll">
-        <label>
-          授权节点
-          <Select
-            aria-label="授权节点"
-            value={nodeID}
-            options={available.map((n) => ({ value: n.id, label: n.name }))}
-            onChange={setNode}
-            placeholder="没有支持多账号的在线节点"
-          />
-        </label>
-        <DeviceLogin
-          key={nodeID}
-          node={nodeID}
-          onDone={(id) => {
-            setSelected(id);
-            reload((v) => v + 1);
-          }}
-        />
-      </div>
-      {error && (
-        <p role="alert" className="form-error">
-          {error}
-        </p>
-      )}
-      {active ? (
-        <div className="codex-account-grid">
-          <nav aria-label="已添加的 Codex 账号">
-            {accounts.map((a) => (
-              <button
-                key={a.id}
-                type="button"
-                aria-pressed={a.id === active.id}
-                onClick={() => {
-                  setSelected(a.id);
-                  setError("");
-                }}
-              >
-                <b>{title(a)}</b>
-                <small>
-                  {[a.workspace, a.plan].filter(Boolean).join(" · ") || a.email}
-                </small>
-              </button>
-            ))}
-          </nav>
-          <div className="codex-account-details">
-            <header>
-              <div>
-                <b>{title(active)}</b>
-                <small>
-                  {[active.email, active.workspace, active.plan]
-                    .filter(Boolean)
-                    .join(" · ")}
-                </small>
-              </div>
-              <button
-                type="button"
-                title="刷新额度"
-                aria-label="刷新额度"
-                className="secondary"
-                disabled={busy}
-                onClick={() =>
-                  action(`/codex-accounts/${active.id}/refresh`, "POST")
-                }
-              >
-                <RefreshCw size={15} />
-              </button>
-            </header>
-            <div className="codex-quota">
-              <div>
-                <span>本周剩余</span>
-                <strong>{w ? `${remaining(w)}%` : "—"}</strong>
-              </div>
-              {w && (
-                <progress
-                  aria-label="本周剩余额度"
-                  max="100"
-                  value={remaining(w)}
-                />
-              )}
-              {active.windows.length > 1 && (
-                <Select
-                  aria-label="额度分类"
-                  value={w?.bucket || ""}
-                  options={active.windows.map((item) => ({
-                    value: item.bucket,
-                    label: item.bucket,
-                  }))}
-                  onChange={setBucket}
-                />
-              )}
-              <small>
-                {w?.reset
-                  ? `重置 ${time(w.reset)}（北京时间）`
-                  : !active.sampled
-                    ? "等待节点采样"
-                    : w
-                      ? "重置时间未提供"
-                      : "当前账号未返回七天额度窗口"}
-                {active.sampled > 0 && ` · 上次采样 ${time(active.sampled)}`}
-              </small>
-              {active.problem && (
-                <p role="status">
-                  {active.problem}
-                  {active.attempted > 0 && ` · ${time(active.attempted)}`}
-                </p>
-              )}
-            </div>
-            <QuotaBreakdown value={active.details} />
-            <Trend
-              key={active.id}
-              id={active.id}
-              bucket={w?.bucket || "codex"}
-              version={revision + active.sampled + active.attempted}
+    <>
+      <header className="codex-accounts-heading">
+        <div className="modal-symbol">
+          <Fingerprint size={24} />
+        </div>
+        <h2 id="codex-accounts-title">Codex 账号</h2>
+      </header>
+      <section
+        className="codex-accounts"
+        aria-labelledby="codex-accounts-title"
+        tabIndex={0}
+      >
+        <div className="codex-enroll">
+          <label>
+            授权节点
+            <Select
+              aria-label="授权节点"
+              value={nodeID}
+              options={available.map((n) => ({ value: n.id, label: n.name }))}
+              onChange={setNode}
+              placeholder="没有支持多账号的在线节点"
             />
-            <form
-              className="codex-alias"
-              onSubmit={(e) => {
-                e.preventDefault();
-                void action(`/codex-accounts/${active.id}`, "PATCH", {
-                  label: name.trim(),
-                });
-              }}
-            >
-              <label>
-                账号别名
-                <input
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  maxLength={64}
-                  placeholder={active.email}
-                />
-              </label>
-              <button
-                className="secondary"
-                disabled={busy || name === active.label}
-              >
-                保存
-              </button>
-            </form>
-            <strong>已授权节点</strong>
-            {active.bindings.map((b) => (
-              <div key={b.node} className="codex-binding">
-                <span>
-                  {nodes.find((n) => n.id === b.node)?.name || b.node}
-                </span>
-                {remove === b.node ? (
-                  <>
-                    <small>
-                      {active.bindings.length === 1
-                        ? "移除最后一个授权将清除该账号的额度历史。"
-                        : "移除此节点的登录凭据？"}
-                    </small>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() =>
-                        action(
-                          `/nodes/${b.node}/codex-accounts/${active.id}`,
-                          "DELETE",
-                        )
-                      }
-                    >
-                      确认移除
-                    </button>
-                    <button onClick={() => setRemove("")}>取消</button>
-                  </>
-                ) : (
-                  <>
-                    <button
-                      type="button"
-                      className={b.preferred ? "is-default" : ""}
-                      aria-pressed={b.preferred}
-                      disabled={busy}
-                      onClick={() =>
-                        action(`/nodes/${b.node}/codex-default`, "PUT", {
-                          account_id: b.preferred ? "" : active.id,
-                        })
-                      }
-                    >
-                      <Star size={14} />
-                      {b.preferred ? "默认账号" : "设为默认"}
-                    </button>
-                    <button
-                      type="button"
-                      title="移除此节点授权"
-                      aria-label="移除此节点授权"
-                      disabled={busy}
-                      onClick={() => setRemove(b.node)}
-                    >
-                      <Trash2 size={14} />
-                    </button>
-                  </>
+          </label>
+          <DeviceLogin
+            key={nodeID}
+            node={nodeID}
+            onDone={(id) => {
+              setSelected(id);
+              reload((v) => v + 1);
+            }}
+          />
+        </div>
+        {error && (
+          <p role="alert" className="form-error">
+            {error}
+          </p>
+        )}
+        {active ? (
+          <div className="codex-account-grid">
+            <nav aria-label="已添加的 Codex 账号">
+              {accounts.map((a) => (
+                <button
+                  key={a.id}
+                  type="button"
+                  aria-pressed={a.id === active.id}
+                  onClick={() => {
+                    setSelected(a.id);
+                    setError("");
+                  }}
+                >
+                  <b>{title(a)}</b>
+                  <small>
+                    {[a.workspace, a.plan].filter(Boolean).join(" · ") ||
+                      a.email}
+                  </small>
+                </button>
+              ))}
+            </nav>
+            <div className="codex-account-details">
+              <header>
+                <div>
+                  <b>{title(active)}</b>
+                  <small>
+                    {[active.email, active.workspace, active.plan]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </small>
+                </div>
+                <button
+                  type="button"
+                  title="刷新额度"
+                  aria-label="刷新额度"
+                  className="secondary"
+                  disabled={busy}
+                  onClick={() =>
+                    action(`/codex-accounts/${active.id}/refresh`, "POST")
+                  }
+                >
+                  <RefreshCw size={15} />
+                </button>
+              </header>
+              <div className="codex-quota">
+                <div>
+                  <span>本周剩余</span>
+                  <strong>{w ? `${remaining(w)}%` : "—"}</strong>
+                </div>
+                {w && (
+                  <progress
+                    aria-label="本周剩余额度"
+                    max="100"
+                    value={remaining(w)}
+                  />
+                )}
+                {active.windows.length > 1 && (
+                  <Select
+                    aria-label="额度分类"
+                    value={w?.bucket || ""}
+                    options={active.windows.map((item) => ({
+                      value: item.bucket,
+                      label: item.bucket,
+                    }))}
+                    onChange={setBucket}
+                  />
+                )}
+                <small>
+                  {w?.reset
+                    ? `重置 ${time(w.reset)}（北京时间）`
+                    : !active.sampled
+                      ? "等待节点采样"
+                      : w
+                        ? "重置时间未提供"
+                        : "当前账号未返回七天额度窗口"}
+                  {active.sampled > 0 && ` · 上次采样 ${time(active.sampled)}`}
+                </small>
+                {active.problem && (
+                  <p role="status">
+                    {active.problem}
+                    {active.attempted > 0 && ` · ${time(active.attempted)}`}
+                  </p>
                 )}
               </div>
-            ))}
+              <QuotaBreakdown value={active.details} />
+              <Trend
+                key={active.id}
+                id={active.id}
+                bucket={w?.bucket || "codex"}
+                version={revision + active.sampled + active.attempted}
+              />
+              <form
+                className="codex-alias"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void action(`/codex-accounts/${active.id}`, "PATCH", {
+                    label: name.trim(),
+                  });
+                }}
+              >
+                <label>
+                  账号别名
+                  <input
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    maxLength={64}
+                    placeholder={active.email}
+                  />
+                </label>
+                <button
+                  className="secondary"
+                  disabled={busy || name === active.label}
+                >
+                  保存
+                </button>
+              </form>
+              <strong>已授权节点</strong>
+              {active.bindings.map((b) => (
+                <div key={b.node} className="codex-binding">
+                  <span>
+                    {nodes.find((n) => n.id === b.node)?.name || b.node}
+                  </span>
+                  {remove === b.node ? (
+                    <>
+                      <small>
+                        {active.bindings.length === 1
+                          ? "移除最后一个授权将清除该账号的额度历史。"
+                          : "移除此节点的登录凭据？"}
+                      </small>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() =>
+                          action(
+                            `/nodes/${b.node}/codex-accounts/${active.id}`,
+                            "DELETE",
+                          )
+                        }
+                      >
+                        确认移除
+                      </button>
+                      <button onClick={() => setRemove("")}>取消</button>
+                    </>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        className={b.preferred ? "is-default" : ""}
+                        aria-pressed={b.preferred}
+                        disabled={busy}
+                        onClick={() =>
+                          action(`/nodes/${b.node}/codex-default`, "PUT", {
+                            account_id: b.preferred ? "" : active.id,
+                          })
+                        }
+                      >
+                        <Star size={14} />
+                        {b.preferred ? "默认账号" : "设为默认"}
+                      </button>
+                      <button
+                        type="button"
+                        title="移除此节点授权"
+                        aria-label="移除此节点授权"
+                        disabled={busy}
+                        onClick={() => setRemove(b.node)}
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </>
+                  )}
+                </div>
+              ))}
+            </div>
           </div>
-        </div>
-      ) : (
-        <p className="codex-muted">
-          {loaded
-            ? "尚未添加账号。选择一个节点，使用设备码登录后即可查看额度。"
-            : "正在读取账号…"}
-        </p>
-      )}
-    </div>
+        ) : (
+          <p className="codex-muted">
+            {loaded
+              ? "尚未添加账号。选择一个节点，使用设备码登录后即可查看额度。"
+              : "正在读取账号…"}
+          </p>
+        )}
+      </section>
+    </>
   );
 }

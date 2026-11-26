@@ -129,6 +129,32 @@ test("设备码授权、额度趋势和切换账号保留恢复的对话", async
   await expect(manager.getByText("测试重置卡", { exact: true })).toBeVisible();
   await expect(manager.getByText("主要窗口 · 5 小时")).toBeVisible();
   await expect(manager.getByText("12.50", { exact: true })).toBeVisible();
+  await test.step("展开明细后可滚动到已授权节点，也能回到顶部", async () => {
+    const lastAction = manager.getByRole("button", { name: "移除此节点授权" });
+    const firstField = manager.getByRole("combobox", { name: "授权节点" });
+    const close = manager.getByRole("button", { name: "关闭对话框" });
+    for (const viewport of [
+      { width: 1280, height: 720 },
+      { width: 1024, height: 600 },
+    ]) {
+      await page.setViewportSize(viewport);
+      await expect(lastAction).not.toBeInViewport();
+      const box = (await manager.boundingBox())!;
+      await page.mouse.move(box.x + box.width * 0.7, box.y + box.height * 0.65);
+      await page.mouse.wheel(0, 2400);
+      await expect(lastAction).toBeInViewport({ ratio: 1, timeout: 4000 });
+      await expect(close).toBeInViewport({ ratio: 1 });
+      await page.mouse.wheel(0, -2400);
+      await expect(firstField).toBeInViewport({ ratio: 1 });
+    }
+    const content = manager.getByRole("region", { name: "Codex 账号" });
+    await content.focus();
+    await page.keyboard.press("End");
+    await expect(lastAction).toBeInViewport({ ratio: 1 });
+    await page.keyboard.press("Home");
+    await expect(firstField).toBeInViewport({ ratio: 1 });
+    await page.setViewportSize({ width: 1440, height: 1000 });
+  });
   await manager.getByRole("button", { name: "重置卡趋势" }).click();
   const resetGraph = manager.getByRole("img", {
     name: "按采样时间显示的可用重置卡数",
