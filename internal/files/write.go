@@ -34,9 +34,13 @@ type operationRecord struct {
 const operationColumns = `id,workspace_id,revision,kind,fingerprint,state,offset,version,spec,temp_path,temp_device,temp_inode,error_code,error_message`
 
 func (e *Engine) loadOperation(ctx context.Context, id string) (operationRecord, error) {
+	return scanOperation(e.db.QueryRowContext(ctx, `SELECT `+operationColumns+` FROM operations WHERE id=?`, id))
+}
+
+func scanOperation(row interface{ Scan(...any) error }) (operationRecord, error) {
 	var rec operationRecord
 	var data, device, inode, code, message string
-	err := e.db.QueryRowContext(ctx, `SELECT `+operationColumns+` FROM operations WHERE id=?`, id).Scan(
+	err := row.Scan(
 		&rec.ID, &rec.WorkspaceID, &rec.Revision, &rec.Kind, &rec.fingerprint, &rec.State, &rec.Offset, &rec.Version, &data, &rec.temporary, &device, &inode, &code, &message)
 	if errors.Is(err, sql.ErrNoRows) {
 		return rec, fail("OPERATION_NOT_FOUND", "操作记录不存在或已过期")
@@ -266,15 +270,19 @@ func (e *Engine) openTemporary(r *workspaceHandle, rec operationRecord) (*os.Fil
 	}
 	return f, nil
 }
-func (e *Engine) removeTemporary(r *workspaceHandle, rec operationRecord) {
+func (e *Engine) removeTemporary(r *workspaceHandle, rec operationRecord) error {
 	info, err := r.root.Lstat(rec.temporary)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
 	if err != nil {
-		return
+		return err
 	}
 	ident := identity(info)
 	if ident.Device == rec.temporaryDevice && ident.Inode == rec.temporaryInode && info.Mode().IsRegular() {
-		_ = r.root.Remove(rec.temporary)
+		return r.root.Remove(rec.temporary)
 	}
+	return nil
 }
 
 func (e *Engine) Append(ctx context.Context, workspace string, revision int64, id string, offset int64, data []byte) (Operation, error) {

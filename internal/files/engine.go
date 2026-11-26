@@ -56,7 +56,7 @@ func Open(dir string) (*Engine, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	const schema = `PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000;
+	const schema = `PRAGMA secure_delete=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000;
  CREATE TABLE IF NOT EXISTS workspaces(id TEXT PRIMARY KEY,terminal_id TEXT NOT NULL,root_path TEXT NOT NULL,revision INTEGER NOT NULL,user_name TEXT NOT NULL,device TEXT NOT NULL,inode TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS operations(id TEXT PRIMARY KEY,workspace_id TEXT NOT NULL,revision INTEGER NOT NULL,kind TEXT NOT NULL,fingerprint TEXT NOT NULL,state TEXT NOT NULL,offset INTEGER NOT NULL DEFAULT 0,version TEXT NOT NULL DEFAULT '',spec TEXT NOT NULL,temp_path TEXT NOT NULL DEFAULT '',temp_device TEXT NOT NULL DEFAULT '',temp_inode TEXT NOT NULL DEFAULT '',error_code TEXT NOT NULL DEFAULT '',error_message TEXT NOT NULL DEFAULT '',created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS root_changes(id TEXT PRIMARY KEY,workspace_id TEXT NOT NULL,old_revision INTEGER NOT NULL,fingerprint TEXT NOT NULL,state TEXT NOT NULL,candidate TEXT NOT NULL,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL);

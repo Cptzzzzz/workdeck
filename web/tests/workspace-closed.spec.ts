@@ -11,7 +11,7 @@ test.skip(
   "requires an isolated local node",
 );
 
-test("closed terminal workspace remains accessible without restarting the shell", async ({
+test("deleting a terminal removes its workspace, browser drafts and process", async ({
   page,
 }) => {
   const dir = mkdtempSync(path.join(root!, "management-ui-"));
@@ -73,12 +73,28 @@ test("closed terminal workspace remains accessible without restarting the shell"
     await page.reload();
     await page.getByRole("button", { name, exact: true }).click();
     await page.getByRole("button", { name: "工作区模式" }).click();
-    await page.getByRole("button", { name: "note.txt", exact: true }).click();
+    await page.getByRole("treeitem", { name: "note.txt", exact: true }).click();
     const screen = page.locator(".monaco-editor .view-lines");
     await expect(screen).toContainText("original");
     await page.locator(".monaco-editor textarea.inputarea").focus();
     await page.keyboard.press("ControlOrMeta+A");
-    await page.keyboard.insertText("draft survives closure");
+    await page.keyboard.insertText("uncommitted local draft");
+    const draftCount = () =>
+      page.evaluate(async () => {
+        const db = await new Promise<IDBDatabase>((resolve) => {
+          const open = indexedDB.open("workdeck-workspace-drafts", 2);
+          open.onsuccess = () => resolve(open.result);
+        });
+        try {
+          return await new Promise<number>((resolve) => {
+            const req = db.transaction("drafts").objectStore("drafts").count();
+            req.onsuccess = () => resolve(req.result);
+          });
+        } finally {
+          db.close();
+        }
+      });
+    await expect.poll(draftCount).toBe(1);
     await page.getByRole("button", { name: "会话管理" }).click();
     let dialog = page.getByRole("dialog", { name: "会话管理" });
     await dialog.getByLabel("搜索会话").fill(name);
@@ -95,26 +111,23 @@ test("closed terminal workspace remains accessible without restarting the shell"
           return state.terminals.find((t: any) => t.id === id)?.state;
         }, id),
       )
-      .toBe("closed");
-    dialog = page.getByRole("dialog", { name: "会话管理" });
-    await dialog.getByLabel("显示已终止").check();
-    await dialog.getByLabel("搜索会话").fill(name);
-    await dialog.getByRole("button", { name: "查看文件" }).click();
-    await expect(
-      page.getByRole("button", { name: "note.txt", exact: true }),
-    ).toBeVisible();
-    await expect(screen).toContainText("draft survives closure");
-    await page.reload();
-    await page.getByRole("button", { name: "会话管理" }).click();
-    dialog = page.getByRole("dialog", { name: "会话管理" });
-    await dialog.getByLabel("显示已终止").check();
-    await dialog.getByLabel("搜索会话").fill(name);
-    await dialog.getByRole("button", { name: "查看文件" }).click();
-    await expect(screen).toContainText("draft survives closure");
-    await page.getByRole("button", { name: "保存", exact: true }).click();
+      .toBeUndefined();
+    await expect.poll(draftCount).toBe(0);
     await expect
-      .poll(() => readFileSync(path.join(dir, "note.txt"), "utf8"))
-      .toBe("draft survives closure");
+      .poll(() => {
+        try {
+          return pane();
+        } catch {
+          return "";
+        }
+      })
+      .toBe("");
+    expect(
+      (await page.request.get(`/api/terminals/${id}/workspace`)).status(),
+    ).toBe(404);
+    expect(readFileSync(path.join(dir, "note.txt"), "utf8")).toBe("original\n");
+    await page.reload();
+    await expect(page.getByText(name, { exact: true })).toHaveCount(0);
     expect(() => pane()).toThrow();
   } finally {
     if (id && csrf)

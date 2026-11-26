@@ -118,82 +118,121 @@ test("directory filtering and incremental rendering preserve the running termina
       await page.getByRole("button", { name: "终端模式", exact: true }).click();
     await page.getByRole("button", { name, exact: true }).click();
     await page.getByRole("button", { name: "工作区模式" }).click();
+    const tree = page.getByRole("tree", { name: "工作区文件" });
+    await expect(tree).toBeVisible();
+    await expect(
+      page.getByRole("navigation", { name: "工作区导航" }),
+    ).toBeVisible();
+    const workdeck = page.getByRole("region", {
+      name: "Workdeck 信息与操作",
+    });
+    await expect(workdeck).toContainText(nodeName!);
+    await expect(workdeck).toContainText(name);
+    await expect(
+      workdeck.getByRole("button", { name: "节点待处理写入" }),
+    ).toHaveCount(0);
     await expect(page.getByRole("button", { name: /显示更多/ })).toBeVisible();
     await page.getByRole("button", { name: /显示更多/ }).click();
     await expect(
-      page.getByRole("button", { name: "entry-204.txt", exact: true }),
+      page.getByRole("treeitem", { name: "entry-204.txt", exact: true }),
     ).toBeVisible();
-    const input = page.getByLabel(/筛选所选目录/);
+    const subFolder = page.getByRole("treeitem", {
+      name: "sub",
+      exact: true,
+    });
+    await subFolder.focus();
+    await page.keyboard.press("ArrowRight");
+    await expect(subFolder).toHaveAttribute("aria-expanded", "true");
+    await page.keyboard.press("ArrowRight");
+    await expect(
+      page.getByRole("treeitem", { name: "needle.txt", exact: true }),
+    ).toBeFocused();
+    await page.keyboard.press("ArrowLeft");
+    await expect(subFolder).toBeFocused();
+    await page.keyboard.press("ArrowLeft");
+    await expect(subFolder).toHaveAttribute("aria-expanded", "false");
+    await page.locator(".workbench-root").click();
+    const input = page.getByRole("textbox", { name: /筛选目录/ });
     await input.fill("entry-204");
-    await page.getByRole("button", { name: "筛选", exact: true }).click();
+    await page.getByRole("button", { name: "筛选文件", exact: true }).click();
     await expect(
-      page.getByRole("button", { name: "entry-204.txt", exact: true }),
+      page.getByRole("treeitem", { name: "entry-204.txt", exact: true }),
     ).toBeVisible();
     await expect(
-      page.getByRole("button", { name: "entry-000.txt", exact: true }),
+      page.getByRole("treeitem", { name: "entry-000.txt", exact: true }),
     ).toHaveCount(0);
     await page.getByRole("button", { name: "刷新文件树" }).click();
     await expect(
-      page.getByRole("button", { name: "entry-000.txt", exact: true }),
+      page.getByRole("treeitem", { name: "entry-000.txt", exact: true }),
     ).toHaveCount(0);
     await page.getByRole("button", { name: "清除筛选" }).click();
-    await page.getByRole("button", { name: "sub", exact: true }).click();
+    await page.getByRole("treeitem", { name: "sub", exact: true }).click();
+    await expect(subFolder).toHaveAttribute("aria-expanded", "true");
+    const nestedFile = page.getByRole("treeitem", {
+      name: "needle.txt",
+      exact: true,
+    });
+    await nestedFile.click();
+    await expect(nestedFile).toHaveAttribute("aria-selected", "true");
+    await expect(subFolder).toHaveAttribute("aria-expanded", "true");
     await input.fill("needle");
-    await page.getByRole("button", { name: "筛选", exact: true }).click();
+    await page.getByRole("button", { name: "筛选文件", exact: true }).click();
     await expect(
-      page.getByRole("button", { name: "needle.txt", exact: true }),
+      page.getByRole("treeitem", { name: "needle.txt", exact: true }),
     ).toBeVisible();
     writeFileSync(path.join(dir, "sub", "needle-new.txt"), "new");
     await expect(
-      page.getByRole("button", { name: "needle-new.txt", exact: true }),
+      page.getByRole("treeitem", { name: "needle-new.txt", exact: true }),
     ).toBeVisible({ timeout: 8000 });
     writeFileSync(path.join(dir, "sub", "other.txt"), "new");
     await page.getByRole("button", { name: "刷新文件树" }).click();
     await expect(
-      page.getByRole("button", { name: "other.txt", exact: true }),
+      page.getByRole("treeitem", { name: "other.txt", exact: true }),
     ).toHaveCount(0);
-    await page.getByRole("button", { name: "__proto__", exact: true }).click();
+    await page
+      .getByRole("treeitem", { name: "__proto__", exact: true })
+      .click();
     await input.fill("safe");
-    await page.getByRole("button", { name: "筛选", exact: true }).click();
+    await page.getByRole("button", { name: "筛选文件", exact: true }).click();
     await expect(
-      page.getByRole("button", { name: "safe.txt", exact: true }),
+      page.getByRole("treeitem", { name: "safe.txt", exact: true }),
     ).toBeVisible();
     const hidden = page.getByRole("button", { name: "显示隐藏文件和目录" });
     await expect(
-      page.getByRole("button", { name: ".env", exact: true }),
+      page.getByRole("treeitem", { name: ".env", exact: true }),
     ).toHaveCount(0);
     await hidden.click();
     await expect(
-      page.getByRole("button", { name: ".env", exact: true }),
+      page.getByRole("treeitem", { name: ".env", exact: true }),
     ).toBeVisible();
     await page.locator(".workbench-root").click();
     await input.fill(".env");
-    await page.getByRole("button", { name: "筛选", exact: true }).click();
+    await page.getByRole("button", { name: "筛选文件", exact: true }).click();
     await expect(
-      page.getByRole("button", { name: ".env", exact: true }),
+      page.getByRole("treeitem", { name: ".env", exact: true }),
     ).toBeVisible();
     await expect(
-      page.getByRole("button", { name: ".config", exact: true }),
+      page.getByRole("treeitem", { name: ".config", exact: true }),
     ).toHaveCount(0);
     await page.getByRole("button", { name: "清除筛选" }).click();
-    await page.getByRole("button", { name: ".config", exact: true }).click();
+    await page.getByRole("treeitem", { name: ".config", exact: true }).click();
     await expect(
-      page.getByRole("button", { name: "settings.json", exact: true }),
+      page.getByRole("treeitem", { name: "settings.json", exact: true }),
     ).toBeVisible();
     await page.getByRole("button", { name: "刷新文件树" }).click();
     await expect(
-      page.getByRole("button", { name: ".env", exact: true }),
+      page.getByRole("treeitem", { name: ".env", exact: true }),
     ).toBeVisible();
     await hidden.click();
     await expect(
-      page.getByRole("button", { name: ".env", exact: true }),
+      page.getByRole("treeitem", { name: ".env", exact: true }),
     ).toHaveCount(0);
     await expect(
-      page.getByText("筛选所选目录：.", { exact: true }),
+      page.getByRole("textbox", { name: "筛选目录 ." }),
     ).toBeVisible();
     await hidden.click();
     await expect(
-      page.getByRole("button", { name: ".env", exact: true }),
+      page.getByRole("treeitem", { name: ".env", exact: true }),
     ).toBeVisible();
     await page.reload();
     await expect(
@@ -211,7 +250,7 @@ test("directory filtering and incremental rendering preserve the running termina
     await page.getByRole("button", { name: "工作区模式" }).click();
     await expect(hidden).toHaveAttribute("aria-pressed", "true");
     await expect(
-      page.getByRole("button", { name: ".env", exact: true }),
+      page.getByRole("treeitem", { name: ".env", exact: true }),
     ).toBeVisible();
     expect(pane()).toBe(pid);
   } finally {

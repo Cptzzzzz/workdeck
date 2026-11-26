@@ -17,7 +17,7 @@ const known = new Set([
   "workdeck-pending-cancels",
 ]);
 
-function openDatabase(name: string): Promise<IDBDatabase> {
+export function openDatabase(name: string): Promise<IDBDatabase> {
   const version = name === "workdeck-workspace-drafts" ? 2 : 1;
   return new Promise((resolve, reject) => {
     const r = indexedDB.open(name, version);

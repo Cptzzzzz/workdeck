@@ -1,5 +1,4 @@
 import { Select, ownsSelectPopup } from "./components/select";
-import { readTailnetProbe, subscribeTailnetProbe } from "./tailnet-probe";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import {
   ArrowRight,
@@ -11,7 +10,6 @@ import {
   Cable,
   Globe2,
   Network,
-  ShieldCheck,
   X,
   Gauge,
   LoaderCircle,
@@ -271,7 +269,6 @@ export function NetworkPanel({
   onRetryDirect?: () => void;
   onTestPath?: (path: TestPath) => void;
 }) {
-  const tailnet = useSyncExternalStore(subscribeTailnetProbe, readTailnetProbe);
   const details = useRef<HTMLDetailsElement>(null);
   const popup = useRef<HTMLDivElement>(null);
   const preference = useSyncExternalStore(
@@ -342,16 +339,6 @@ export function NetworkPanel({
     : status.route === "direct"
       ? "WebRTC 直连"
       : relayName;
-  const tailMetrics =
-    status.alternatives?.tailnet ||
-    (status.alternative?.mode === "tailnet"
-      ? status.alternative.metrics
-      : undefined);
-  const nativeMetrics =
-    status.alternatives?.native ||
-    (status.alternative?.mode === "native"
-      ? status.alternative.metrics
-      : undefined);
   const cards: LinkCard[] = [
     relayCard(status, "websocket"),
     relayCard(status, "http-stream"),
@@ -367,51 +354,9 @@ export function NetworkPanel({
           : stateLabel[status.direct.state],
       metrics: status.direct,
       traffic: status.traffic.direct,
-      note:
-        status.direct.reason ||
-        (status.tailscaleCandidate === "possible"
-          ? "所选候选可能经 Tailscale，底层直连状态尚未确认。"
-          : age(status.direct.updatedAt)),
-    },
-    {
-      id: "tailnet",
-      name: "Tailnet 候选",
-      category: "WebRTC 的可选网络路径",
-      icon: ShieldCheck,
-      badge: tailMetrics
-        ? candidateBadge(tailMetrics)
-        : tailnet === "available"
-          ? "主服务可达"
-          : tailnet === "checking"
-            ? "探测中"
-            : tailnet === "disabled"
-              ? "未配置"
-              : "未确认",
-      metrics: tailMetrics,
-      note: tailMetrics
-        ? tailMetrics.reason ||
-          `${age(tailMetrics.updatedAt)}；流量计入 WebRTC，Tailscale 也可能经中继。`
-        : tailnet === "available"
-          ? "本设备可经 Tailnet 访问主服务，计算节点路径尚未测量。"
-          : tailnet === "checking"
-            ? "正在验证本设备到主服务的 Tailnet 连接。"
-            : tailnet === "disabled"
-              ? "未启用 Tailnet 探测；不影响公网中转及原生 WebRTC。"
-              : "暂未确认本设备的 Tailnet 连接，不影响现有链路。",
+      note: status.direct.reason || age(status.direct.updatedAt),
     },
   ];
-  if (nativeMetrics)
-    cards.push({
-      id: "native",
-      name: "其他接口候选",
-      category: "WebRTC 的其他网络路径",
-      icon: Network,
-      badge: candidateBadge(nativeMetrics),
-      metrics: nativeMetrics,
-      note:
-        nativeMetrics.reason ||
-        `${age(nativeMetrics.updatedAt)}；候选接口测量，流量计入 WebRTC。`,
-    });
   for (const card of cards) {
     const result = status.manualTests?.[card.id];
     if (!result) continue;
@@ -586,9 +531,7 @@ export function NetworkPanel({
           <p>
             RTT 是浏览器到计算节点的往返延迟，取最近最多 12 次探测的中位数；每 5
             秒轻量探测，速率约每秒更新。建连耗时与 RTT
-            是不同指标。流量只统计本次连接的终端输入输出，不含信令、探测及协议开销，不代表带宽上限；探测超时不等于丢包率。Tailnet
-            是 WebRTC 可选的网络路径，不是单独的传输协议，也不保证绕过 Tailscale
-            的中继服务。
+            是不同指标。流量只统计本次连接的终端输入输出，不含信令、探测及协议开销，不代表带宽上限；探测超时不等于丢包率。
           </p>
         </details>
       </div>

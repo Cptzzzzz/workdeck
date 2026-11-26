@@ -25,8 +25,9 @@ func (p *alternativePath) close() {
 	}
 }
 
-func tailnetInterface(name string) bool {
-	return name == "tailscale0" || strings.HasPrefix(name, "tailscale")
+// Exclude the retired overlay interface even when the host uses it for other applications.
+func nativeICEInterface(name string) bool {
+	return !strings.HasPrefix(name, "tailscale")
 }
 
 func (l *terminalLink) closeAlternative(id string) {
@@ -42,7 +43,7 @@ func (l *terminalLink) closeAlternative(id string) {
 }
 
 func (l *terminalLink) offerAlternative(frame protocol.Frame) {
-	if frame.ID == "" || len(frame.ID) > 64 || len(frame.SDP) == 0 || len(frame.SDP) > 60000 || (frame.Route != "native" && frame.Route != "tailnet") {
+	if frame.ID == "" || len(frame.ID) > 64 || len(frame.SDP) == 0 || len(frame.SDP) > 60000 || frame.Route != "native" {
 		return
 	}
 	l.mu.Lock()
@@ -59,7 +60,7 @@ func (l *terminalLink) offerAlternative(frame protocol.Frame) {
 	l.path = p
 	l.mu.Unlock()
 	go func() {
-		if err := l.answerAlternative(p, frame.SDP, frame.Route); err != nil {
+		if err := l.answerAlternative(p, frame.SDP); err != nil {
 			l.closeAlternative(p.id)
 			if l.ctx.Err() == nil {
 				_ = l.ws.JSON(protocol.Frame{Type: "rtc-path-unavailable", ID: p.id})
@@ -75,15 +76,10 @@ func (l *terminalLink) offerAlternative(frame protocol.Frame) {
 	}()
 }
 
-func (l *terminalLink) answerAlternative(p *alternativePath, sdp, mode string) error {
+func (l *terminalLink) answerAlternative(p *alternativePath, sdp string) error {
 	settings := webrtc.SettingEngine{}
 	settings.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4, webrtc.NetworkTypeUDP6})
-	settings.SetInterfaceFilter(func(name string) bool {
-		if mode == "tailnet" {
-			return tailnetInterface(name)
-		}
-		return !tailnetInterface(name)
-	})
+	settings.SetInterfaceFilter(nativeICEInterface)
 	settings.SetSCTPMaxMessageSize(65536)
 	settings.SetSCTPMaxReceiveBufferSize(1 << 20)
 	settings.SetICETimeouts(5*time.Second, 12*time.Second, 2*time.Second)

@@ -98,7 +98,7 @@ test("large browser-managed download uses a single-use relay ticket", async ({
         tickets++;
     });
     await page
-      .getByRole("button", { name: "large.bin", exact: true })
+      .getByRole("treeitem", { name: "large.bin", exact: true })
       .click({ button: "right" });
     await page
       .getByRole("menuitem", { name: "下载 large.bin", exact: true })
@@ -109,7 +109,7 @@ test("large browser-managed download uses a single-use relay ticket", async ({
     await expect(warning).toBeHidden();
     expect(tickets).toBe(0);
     await page
-      .getByRole("button", { name: "large.bin", exact: true })
+      .getByRole("treeitem", { name: "large.bin", exact: true })
       .click({ button: "right" });
     await page
       .getByRole("menuitem", { name: "下载 large.bin", exact: true })
@@ -132,11 +132,12 @@ test("large browser-managed download uses a single-use relay ticket", async ({
     const resumed = await page.request.get(download.url(), {
       headers: { Range: "bytes=20971520-" },
     });
-    expect(resumed.status()).toBe(206);
+    const resumedBody = await resumed.body();
+    expect(resumed.status(), resumedBody.toString()).toBe(206);
     expect(resumed.headers()["content-range"]).toBe(
       `bytes 20971520-${bytes.length - 1}/${bytes.length}`,
     );
-    expect(await resumed.body()).toEqual(bytes.subarray(20971520));
+    expect(resumedBody).toEqual(bytes.subarray(20971520));
     const bounded = await page.request.get(download.url(), {
       headers: { Range: "bytes=10-50" },
     });

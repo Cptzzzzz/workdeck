@@ -2,6 +2,7 @@ import { test, expect } from "@playwright/test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
+import { reopenWorkspaceSession } from "./helpers/workspace";
 
 const root = process.env.WORKDECK_FILE_TEST_ROOT,
   nodeName = process.env.WORKDECK_TEST_NODE_NAME,
@@ -94,18 +95,17 @@ test("closing documents handles drafts and pending saves without stopping termin
       ).trim();
     const pid = pane();
     await page.reload();
-    await page.getByRole("button", { name, exact: true }).click();
-    await page.getByRole("button", { name: "工作区模式" }).click();
-    await page.getByRole("button", { name: "one.txt", exact: true }).click();
-    await page.getByRole("button", { name: "two.txt", exact: true }).click();
+    await reopenWorkspaceSession(page, name);
+    await page.getByRole("treeitem", { name: "one.txt", exact: true }).click();
+    await page.getByRole("treeitem", { name: "two.txt", exact: true }).click();
     await page.getByRole("button", { name: "关闭文件 one.txt" }).click();
     await expect(
       page.getByRole("button", { name: "关闭文件 one.txt" }),
     ).toHaveCount(0);
-    await expect(page.locator(".workbench-editor-toolbar")).toContainText(
+    await expect(page.locator(".workbench-breadcrumbs")).toContainText(
       "two.txt",
     );
-    await page.getByRole("button", { name: "one.txt", exact: true }).click();
+    await page.getByRole("treeitem", { name: "one.txt", exact: true }).click();
     const editor = page.locator(".monaco-editor textarea.inputarea"),
       screen = page.locator(".monaco-editor .view-lines");
     await expect(screen).toContainText("first");
@@ -136,7 +136,7 @@ test("closing documents handles drafts and pending saves without stopping termin
     await page.getByRole("button", { name: "关闭文件 one.txt" }).click();
     await dialog.getByRole("button", { name: "放弃修改" }).click();
     expect(readFileSync(path.join(dir, "one.txt"), "utf8")).toBe("first\n");
-    await page.getByRole("button", { name: "one.txt", exact: true }).click();
+    await page.getByRole("treeitem", { name: "one.txt", exact: true }).click();
     await expect(screen).toContainText("first");
     await replace("saved one\n");
     await page.getByRole("button", { name: "关闭文件 one.txt" }).click();
@@ -145,8 +145,8 @@ test("closing documents handles drafts and pending saves without stopping termin
       page.getByRole("button", { name: "关闭文件 one.txt" }),
     ).toHaveCount(0);
     expect(readFileSync(path.join(dir, "one.txt"), "utf8")).toBe("saved one\n");
-    await page.getByRole("button", { name: "one.txt", exact: true }).click();
-    await expect(page.locator(".workbench-editor-toolbar")).toContainText(
+    await page.getByRole("treeitem", { name: "one.txt", exact: true }).click();
+    await expect(page.locator(".workbench-breadcrumbs")).toContainText(
       "one.txt",
     );
     await expect(screen).toContainText("saved one");
@@ -155,8 +155,10 @@ test("closing documents handles drafts and pending saves without stopping termin
     const other = await page.context().newPage();
     try {
       await other.goto("/?transport=relay");
-      await other.getByRole("button", { name, exact: true }).click();
-      await other.getByRole("button", { name: "one.txt", exact: true }).click();
+      await reopenWorkspaceSession(other, name);
+      await other
+        .getByRole("treeitem", { name: "one.txt", exact: true })
+        .click();
       const otherEditor = other.locator(".monaco-editor textarea.inputarea");
       await expect(otherEditor).toBeAttached();
       await otherEditor.focus();
@@ -176,13 +178,15 @@ test("closing documents handles drafts and pending saves without stopping termin
     } finally {
       await other.close();
     }
-    await page.getByRole("button", { name: "image.png", exact: true }).click();
+    await page
+      .getByRole("treeitem", { name: "image.png", exact: true })
+      .click();
     await page.getByRole("button", { name: "关闭文件 image.png" }).click();
     await expect(
       page.getByRole("button", { name: "关闭文件 image.png" }),
     ).toHaveCount(0);
     await page
-      .getByRole("button", { name: "two.txt", exact: true })
+      .getByRole("treeitem", { name: "two.txt", exact: true })
       .last()
       .click();
     await expect(screen).toContainText("second");
@@ -190,48 +194,30 @@ test("closing documents handles drafts and pending saves without stopping termin
     await page.evaluate(() => {
       (window as any).__dropCommit = true;
     });
-    await page.getByRole("button", { name: "保存", exact: true }).click();
+    await page.getByRole("button", { name: "保存文件", exact: true }).click();
+    await expect
+      .poll(() => readFileSync(path.join(dir, "two.txt"), "utf8"), {
+        timeout: 30000,
+      })
+      .toBe("pending two\n");
     await expect(
-      page.getByRole("button", { name: "核对保存状态" }),
-    ).toBeEnabled({ timeout: 15000 });
+      page.getByRole("button", { name: /核对保存状态|取消未完成保存/ }),
+    ).toHaveCount(0);
     await page.getByRole("button", { name: "关闭文件 two.txt" }).click();
-    dialog = page.getByRole("dialog", { name: "关闭文件" });
     await expect(
-      dialog.getByRole("button", { name: "放弃修改" }),
-    ).toBeDisabled();
-    await dialog.getByRole("button", { name: "保留草稿并关闭" }).click();
-    await drafts
-      .locator("div")
-      .filter({ hasText: "two.txt" })
-      .getByRole("button", { name: "打开草稿" })
-      .click();
+      page.getByRole("button", { name: "关闭文件 two.txt" }),
+    ).toHaveCount(0);
+    await page.getByRole("treeitem", { name: "two.txt", exact: true }).click();
     await expect(screen).toContainText("pending two");
-    await page.getByRole("button", { name: "核对保存状态" }).click();
-    await page.getByRole("button", { name: "取消未完成保存" }).click();
-    await expect(
-      page.getByRole("button", { name: "核对保存状态" }),
-    ).toHaveCount(0);
+    await replace("saved then closed\n");
+    await page.getByRole("button", { name: "保存文件", exact: true }).click();
+    await expect
+      .poll(() => readFileSync(path.join(dir, "two.txt"), "utf8"))
+      .toBe("saved then closed\n");
     await page.getByRole("button", { name: "关闭文件 two.txt" }).click();
-    await page.evaluate(() => {
-      (window as any).__dropCommit = true;
-    });
-    await dialog.getByRole("button", { name: "保存并关闭" }).click();
-    await expect(dialog.getByRole("alert")).toContainText("保存结果尚未确认");
-    await dialog.getByRole("button", { name: "保留草稿并关闭" }).click();
-    await drafts
-      .locator("div")
-      .filter({ hasText: "two.txt" })
-      .getByRole("button", { name: "打开草稿" })
-      .click();
     await expect(
-      page.getByRole("button", { name: "核对保存状态" }),
-    ).toBeEnabled({ timeout: 15000 });
-    await page.getByRole("button", { name: "核对保存状态" }).click();
-    await page.getByRole("button", { name: "取消未完成保存" }).click();
-    await expect(
-      page.getByRole("button", { name: "核对保存状态" }),
+      page.getByRole("button", { name: "关闭文件 two.txt" }),
     ).toHaveCount(0);
-    expect(readFileSync(path.join(dir, "two.txt"), "utf8")).toBe("second\n");
     expect(pane()).toBe(pid);
   } finally {
     if (id && csrf)

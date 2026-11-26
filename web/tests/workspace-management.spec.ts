@@ -75,10 +75,49 @@ test("workspace management navigates existing forms without terminating sessions
       .locator(".terminal-mount")
       .evaluate((el) => el.setAttribute("data-management-test", "same"));
     await page.getByRole("button", { name: "工作区模式" }).click();
+    await page.route("**/api/state", async (route) => {
+      const response = await route.fetch();
+      const state = await response.json();
+      state.terminals.push({
+        id: "managed-codex-status-fixture",
+        node_id: fixture.terminal.node_id,
+        name: "Codex 状态 fixture",
+        cwd: dir,
+        state: "running",
+        desired_state: "running",
+        created_at: "",
+        updated_at: "",
+        error: "",
+        viewers: 0,
+        exit_code: null,
+        kind: "codex",
+        task: {
+          note: "不应在会话列表展示的备注",
+          tags: "隐藏标签",
+          important: true,
+          manual_status: "waiting",
+          codex_status: "goal_active",
+          codex_detected: true,
+          codex: {
+            managed: true,
+            goal: { status: "active", tokens_used: 20, created_at: 1 },
+          },
+        },
+      });
+      await route.fulfill({ response, json: state });
+    });
     const trigger = page.getByRole("button", { name: "会话管理" });
     await trigger.click();
     let dialog = page.getByRole("dialog", { name: "会话管理" });
     await expect(dialog.getByText(name)).toBeVisible();
+    const codexRow = dialog
+      .locator(".management-item")
+      .filter({ hasText: "Codex 状态 fixture" });
+    await expect(codexRow).toContainText("Codex Goal 执行中");
+    await expect(codexRow).toContainText("终端运行中");
+    await expect(codexRow).not.toContainText("任务详情");
+    await expect(codexRow).not.toContainText("隐藏标签");
+    await expect(codexRow).not.toContainText("不应在会话列表展示的备注");
     await dialog.getByLabel("搜索会话").fill(name);
     await dialog.getByRole("button", { name: "终止", exact: true }).click();
     await expect(page.getByRole("dialog", { name: "终止终端" })).toBeVisible();
@@ -103,7 +142,7 @@ test("workspace management navigates existing forms without terminating sessions
         id,
       ),
     ).toBe(`${name} renamed`);
-    await dialog.getByRole("button", { name: "新建" }).click();
+    await dialog.getByRole("button", { name: "新建终端" }).click();
     await expect(page.getByRole("dialog", { name: "新建终端" })).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(page.getByRole("dialog", { name: "会话管理" })).toBeVisible();
@@ -112,6 +151,15 @@ test("workspace management navigates existing forms without terminating sessions
     await page.getByRole("button", { name: "节点管理" }).click();
     const nodes = page.getByRole("dialog", { name: "节点管理" });
     await expect(nodes.getByText(nodeName!)).toBeVisible();
+    await expect(nodes.getByText("Codex 状态跟踪").first()).toBeVisible();
+    await expect(nodes.getByText("接入时自动安装")).toBeVisible();
+    await expect(nodes.getByText("撤销此节点的 Workdeck 身份")).toBeVisible();
+    await expect(
+      nodes.getByRole("button", { name: "撤销节点身份" }),
+    ).toBeVisible();
+    await expect(
+      nodes.getByRole("button", { name: /跟踪配置/ }),
+    ).toHaveCount(0);
     await nodes.getByRole("button", { name: "重命名" }).click();
     await expect(
       page.getByRole("dialog", { name: "重命名节点" }),
@@ -140,13 +188,13 @@ test("workspace management navigates existing forms without terminating sessions
     await selectThemedOption(settings.getByLabel("链路策略"), "balanced");
     await settings.getByRole("button", { name: "关闭对话框" }).click();
     const network = page.locator(".terminal-network");
-    await network.locator("summary").click();
+    await network.locator("summary").first().click();
     await expect(network.getByLabel("链路策略")).toHaveAttribute(
       "data-value",
       "balanced",
     );
     await selectThemedOption(network.getByLabel("链路策略"), "prefer-direct");
-    await network.locator("summary").click();
+    await network.locator("summary").first().click();
     await page.getByRole("button", { name: "设置", exact: true }).click();
     await expect(settings.getByLabel("链路策略")).toHaveAttribute(
       "data-value",

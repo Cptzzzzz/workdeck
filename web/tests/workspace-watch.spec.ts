@@ -99,13 +99,13 @@ test("file watcher refreshes expanded directories without disturbing the termina
     await page.waitForFunction(() => (window as any).__watchPolls >= 1);
     writeFileSync(path.join(dir, "instant.txt"), "new\n");
     await expect(
-      page.getByRole("button", { name: "instant.txt", exact: true }),
+      page.getByRole("treeitem", { name: "instant.txt", exact: true }),
     ).toBeVisible({ timeout: 4000 });
     const count = await page.evaluate(() => ({
       polls: (window as any).__watchPolls,
       opens: (window as any).__watchOpens,
     }));
-    await page.getByRole("button", { name: "sub", exact: true }).click();
+    await page.getByRole("treeitem", { name: "sub", exact: true }).click();
     await page.waitForFunction(
       (count) =>
         (window as any).__watchOpens > count.opens &&
@@ -114,7 +114,7 @@ test("file watcher refreshes expanded directories without disturbing the termina
     );
     writeFileSync(path.join(dir, "sub", "nested.txt"), "new\n");
     await expect(
-      page.getByRole("button", { name: "nested.txt", exact: true }),
+      page.getByRole("treeitem", { name: "nested.txt", exact: true }),
     ).toBeVisible({ timeout: 4000 });
     await page.getByRole("button", { name: "终端模式" }).click();
     await page.getByRole("button", { name: "工作区模式" }).click();
@@ -125,7 +125,7 @@ test("file watcher refreshes expanded directories without disturbing the termina
     );
     writeFileSync(path.join(dir, "again.txt"), "again\n");
     await expect(
-      page.getByRole("button", { name: "again.txt", exact: true }),
+      page.getByRole("treeitem", { name: "again.txt", exact: true }),
     ).toBeVisible({ timeout: 4000 });
     for (let i = 0; i < 34; i++) {
       const before = await page.evaluate(() => ({

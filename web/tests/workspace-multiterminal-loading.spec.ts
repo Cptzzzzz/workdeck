@@ -17,6 +17,16 @@ test.skip(
   "requires an isolated local node",
 );
 
+async function enterTerminalFromOverview(
+  page: import("@playwright/test").Page,
+  name: string,
+) {
+  const card = page.locator("article").filter({
+    has: page.getByRole("button", { name, exact: true }),
+  });
+  await card.getByRole("button", { name: "进入终端" }).click();
+}
+
 test("multiple terminals open their own workspace while local draft storage is stalled", async ({
   page,
 }) => {
@@ -24,6 +34,7 @@ test("multiple terminals open their own workspace while local draft storage is s
     path.join(os.tmpdir(), "workdeck-workspace-loading-"),
   );
   const roots = [path.join(dir, "first"), path.join(dir, "second")];
+  const names = roots.map((_, i) => `loading-terminal-${Date.now()}-${i}`);
   roots.forEach((root, i) => {
     mkdirSync(root);
     writeFileSync(path.join(root, `unique-${i}.txt`), `content-${i}\n`);
@@ -50,7 +61,7 @@ test("multiple terminals open their own workspace while local draft storage is s
       page.getByRole("heading", { name: "你的远程工作台." }),
     ).toBeVisible();
     const fixture = await page.evaluate(
-      async ({ nodeName, roots }) => {
+      async ({ nodeName, roots, names }) => {
         const me = await fetch("/api/me").then((r) => r.json());
         const state = await fetch("/api/state").then((r) => r.json());
         const node = state.nodes.find(
@@ -68,7 +79,7 @@ test("multiple terminals open their own workspace while local draft storage is s
             },
             body: JSON.stringify({
               node_id: node.id,
-              name: `loading-terminal-${i}`,
+              name: names[i],
               cwd: roots[i],
             }),
           });
@@ -77,7 +88,7 @@ test("multiple terminals open their own workspace while local draft storage is s
         }
         return { ids, csrf: me.csrf };
       },
-      { nodeName, roots },
+      { nodeName, roots, names },
     );
     ids.push(...fixture.ids);
     csrf = fixture.csrf;
@@ -106,16 +117,12 @@ test("multiple terminals open their own workspace while local draft storage is s
       await route.fulfill({ response, json: state });
     });
     await page.reload();
-    await page
-      .getByRole("button", { name: "loading-terminal-0", exact: true })
-      .click();
+    await enterTerminalFromOverview(page, names[0]);
     await expect(
       page.locator(".terminal-workspace:not(.hidden) .terminal-state"),
     ).toContainText("控制中");
     await page.getByRole("button", { name: "返回概览" }).click();
-    await page
-      .getByRole("button", { name: "loading-terminal-1", exact: true })
-      .click();
+    await enterTerminalFromOverview(page, names[1]);
     await expect(
       page.locator(".terminal-workspace:not(.hidden) .terminal-state"),
     ).toContainText("控制中");
@@ -124,11 +131,11 @@ test("multiple terminals open their own workspace while local draft storage is s
     await expect(
       page
         .locator("aside")
-        .getByRole("button", { name: "unique-1.txt", exact: true }),
+        .getByRole("treeitem", { name: "unique-1.txt", exact: true }),
     ).toBeVisible({ timeout: 5000 });
     await page
       .locator("aside")
-      .getByRole("button", { name: "unique-1.txt", exact: true })
+      .getByRole("treeitem", { name: "unique-1.txt", exact: true })
       .click();
     await expect(page.locator(".monaco-editor")).toBeVisible({
       timeout: 12000,
@@ -139,22 +146,22 @@ test("multiple terminals open their own workspace while local draft storage is s
     await page.getByRole("button", { name: "终端模式", exact: true }).click();
     await page
       .locator(".terminal-tab")
-      .getByRole("button", { name: "loading-terminal-0", exact: true })
+      .getByRole("button", { name: new RegExp(names[0]) })
       .click();
     await page.getByRole("button", { name: "工作区模式" }).click();
     await expect(
       page
         .locator("aside")
-        .getByRole("button", { name: "unique-0.txt", exact: true }),
+        .getByRole("treeitem", { name: "unique-0.txt", exact: true }),
     ).toBeVisible({ timeout: 5000 });
     await expect(
       page
         .locator("aside")
-        .getByRole("button", { name: "unique-1.txt", exact: true }),
+        .getByRole("treeitem", { name: "unique-1.txt", exact: true }),
     ).toHaveCount(0);
     await page
       .locator("aside")
-      .getByRole("button", { name: "unique-0.txt", exact: true })
+      .getByRole("treeitem", { name: "unique-0.txt", exact: true })
       .click();
     await expect(page.locator(".monaco-editor .view-lines")).toContainText(
       "content-0",
@@ -163,13 +170,13 @@ test("multiple terminals open their own workspace while local draft storage is s
     await page.getByRole("button", { name: "终端模式", exact: true }).click();
     await page
       .locator(".terminal-tab")
-      .getByRole("button", { name: "loading-terminal-1", exact: true })
+      .getByRole("button", { name: new RegExp(names[1]) })
       .click();
     await page.getByRole("button", { name: "工作区模式" }).click();
     await expect(
       page
         .locator("aside")
-        .getByRole("button", { name: "unique-1.txt", exact: true }),
+        .getByRole("treeitem", { name: "unique-1.txt", exact: true }),
     ).toBeVisible({ timeout: 5000 });
     await expect(page.locator(".monaco-editor .view-lines")).toContainText(
       "content-1",

@@ -9,6 +9,7 @@ import {
 } from "node:fs";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
+import { expandWorkspaceFolder } from "./helpers/workspace";
 
 const root = process.env.WORKDECK_FILE_TEST_ROOT,
   nodeName = process.env.WORKDECK_TEST_NODE_NAME,
@@ -25,6 +26,7 @@ test("rename preserves dirty editor content and terminal process", async ({
   writeFileSync(path.join(dir, "project", "one.txt"), "base\n");
   writeFileSync(path.join(dir, "project", "two.txt"), "second base\n");
   writeFileSync(path.join(dir, "collision.txt"), "other\n");
+  writeFileSync(path.join(dir, "simple.txt"), "simple\n");
   let id = "",
     csrf = "";
   const name = `rename fixture ${Date.now()}`;
@@ -92,8 +94,8 @@ test("rename preserves dirty editor content and terminal process", async ({
       await page.getByRole("button", { name: "终端模式", exact: true }).click();
     await page.getByRole("button", { name, exact: true }).click();
     await page.getByRole("button", { name: "工作区模式" }).click();
-    await page.getByRole("button", { name: "project", exact: true }).click();
-    await page.getByRole("button", { name: "two.txt", exact: true }).click();
+    await expandWorkspaceFolder(page, "project");
+    await page.getByRole("treeitem", { name: "two.txt", exact: true }).click();
     const firstEditor = page.locator(".monaco-editor textarea.inputarea");
     await expect(firstEditor).toBeAttached();
     await firstEditor.focus();
@@ -114,8 +116,8 @@ test("rename preserves dirty editor content and terminal process", async ({
       await page.getByRole("button", { name: "终端模式", exact: true }).click();
     await page.getByRole("button", { name, exact: true }).click();
     await page.getByRole("button", { name: "工作区模式" }).click();
-    await page.getByRole("button", { name: "project", exact: true }).click();
-    await page.getByRole("button", { name: "one.txt", exact: true }).click();
+    await expandWorkspaceFolder(page, "project");
+    await page.getByRole("treeitem", { name: "one.txt", exact: true }).click();
     const editor = page.locator(".monaco-editor textarea.inputarea");
     await expect(editor).toBeAttached();
     await editor.focus();
@@ -140,19 +142,26 @@ test("rename preserves dirty editor content and terminal process", async ({
       };
     });
     await page
-      .getByRole("button", { name: "project", exact: true })
+      .locator('.file-tree-entry[data-tree-path="project"] > .file-tree-row')
       .click({ button: "right" });
+    await expect(
+      page.getByRole("menu", { name: "project 的操作" }),
+    ).toBeVisible();
     await page
       .getByRole("menuitem", { name: "重命名 project", exact: true })
       .click();
-    const modal = page.getByRole("dialog", { name: "重命名文件或文件夹" });
-    await modal.getByLabel("新的文件名称").fill("renamed");
-    await modal.getByRole("button", { name: "重命名", exact: true }).click();
-    await expect(modal.getByRole("alert")).toBeVisible();
+    let renameInput = page.getByRole("textbox", { name: "重命名文件名称" });
+    await renameInput.fill("renamed");
+    await renameInput.press("Enter");
+    let renamedRow = page.getByRole("treeitem", {
+      name: "project",
+      exact: true,
+    });
+    await expect(renamedRow.getByRole("alert")).toBeVisible();
     await page.evaluate(() => {
       WebSocket.prototype.send = (window as any).renameOriginalSend;
     });
-    await modal.getByRole("button", { name: "取消" }).click();
+    await renameInput.press("Escape");
     const pending = page
       .locator(".workbench-intents > div")
       .filter({ hasText: "renamed" });
@@ -170,23 +179,44 @@ test("rename preserves dirty editor content and terminal process", async ({
       "unsaved content",
     );
     await page
-      .getByRole("button", { name: "renamed", exact: true })
+      .locator('.file-tree-entry[data-tree-path="renamed"] > .file-tree-row')
       .click({ button: "right" });
+    await expect(
+      page.getByRole("menu", { name: "renamed 的操作" }),
+    ).toBeVisible();
     await page
       .getByRole("menuitem", { name: "重命名 renamed", exact: true })
       .click();
-    const conflictModal = page.getByRole("dialog", {
-      name: "重命名文件或文件夹",
+    renameInput = page.getByRole("textbox", { name: "重命名文件名称" });
+    await renameInput.fill("collision.txt");
+    await renameInput.press("Enter");
+    renamedRow = page.getByRole("treeitem", {
+      name: "renamed",
+      exact: true,
     });
-    await conflictModal.getByLabel("新的文件名称").fill("collision.txt");
-    await conflictModal
-      .getByRole("button", { name: "重命名", exact: true })
-      .click();
-    await expect(conflictModal.getByRole("alert")).toContainText("目标已存在");
-    await conflictModal.getByRole("button", { name: "取消" }).click();
+    await expect(renamedRow.getByRole("alert")).toContainText("目标已存在");
+    await renameInput.press("Escape");
     expect(readFileSync(path.join(dir, "collision.txt"), "utf8")).toBe(
       "other\n",
     );
+    await page
+      .locator('.file-tree-entry[data-tree-path="simple.txt"] > .file-tree-row')
+      .click({ button: "right" });
+    await expect(
+      page.getByRole("menu", { name: "simple.txt 的操作" }),
+    ).toBeVisible();
+    await page
+      .getByRole("menuitem", { name: "重命名 simple.txt", exact: true })
+      .click();
+    renameInput = page.getByRole("textbox", { name: "重命名文件名称" });
+    await renameInput.fill("simple-renamed.txt");
+    await renameInput.press("Enter");
+    await expect(
+      page.getByRole("treeitem", {
+        name: "simple-renamed.txt",
+        exact: true,
+      }),
+    ).toBeVisible();
     await page.reload();
     await expect(
       page.locator(
@@ -201,18 +231,19 @@ test("rename preserves dirty editor content and terminal process", async ({
       await page.getByRole("button", { name: "终端模式", exact: true }).click();
     await page.getByRole("button", { name, exact: true }).click();
     await page.getByRole("button", { name: "工作区模式" }).click();
-    await page.getByRole("button", { name: "renamed", exact: true }).click();
-    await page.getByRole("button", { name: "one.txt", exact: true }).click();
+    await expandWorkspaceFolder(page, "renamed");
+    await page.getByRole("treeitem", { name: "one.txt", exact: true }).click();
     await expect(page.locator(".monaco-editor")).toContainText(
       "unsaved content",
     );
-    await page.getByRole("button", { name: "保存", exact: true }).click();
+    await page.getByRole("button", { name: "保存文件", exact: true }).click();
     await expect
       .poll(() => readFileSync(path.join(dir, "renamed", "one.txt"), "utf8"))
       .toBe("unsaved content\n");
-    await page.getByRole("button", { name: "two.txt", exact: true }).click();
+    await expandWorkspaceFolder(page, "renamed");
+    await page.getByRole("treeitem", { name: "two.txt", exact: true }).click();
     await expect(page.locator(".monaco-editor")).toContainText("stored draft");
-    await page.getByRole("button", { name: "保存", exact: true }).click();
+    await page.getByRole("button", { name: "保存文件", exact: true }).click();
     await expect
       .poll(() => readFileSync(path.join(dir, "renamed", "two.txt"), "utf8"))
       .toBe("stored draft\n");

@@ -125,10 +125,13 @@ test("terminal latency controls file pacing without blocking the terminal", asyn
     await page.evaluate(() => {
       (window as any).__delayedProbes = true;
     });
+    await page.locator(".file-network summary").click();
     await expect(page.getByText("终端优先", { exact: false })).toBeVisible({
       timeout: 18000,
     });
-    await page.getByRole("button", { name: "large.txt", exact: true }).click();
+    await page
+      .getByRole("treeitem", { name: "large.txt", exact: true })
+      .click();
     await expect(page.locator(".monaco-editor")).toBeVisible();
     const times: number[] = await page.evaluate(
       () => (window as any).__chunkTimes,

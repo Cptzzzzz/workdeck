@@ -58,19 +58,6 @@ function snapshot(direct = false): TransportStatus {
         sendRate: direct ? 145 : 0,
       },
     },
-    alternatives: direct
-      ? {
-          native: { state: "unavailable", samples: 0, failures: 0 },
-          tailnet: {
-            state: "available",
-            latency: 11.2,
-            jitter: 1.1,
-            samples: 6,
-            failures: 0,
-            updatedAt: stamp,
-          },
-        }
-      : undefined,
   };
 }
 function Harness() {

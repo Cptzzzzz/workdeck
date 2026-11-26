@@ -277,6 +277,7 @@ func (l *terminalLink) negotiate(sdp string, trickle bool, diagnostics bool, tra
 
 func (l *terminalLink) answer(sdp string, trickle bool, diagnostics bool) error {
 	settings := webrtc.SettingEngine{}
+	settings.SetInterfaceFilter(nativeICEInterface)
 	l.mu.Lock()
 	if l.trace != nil {
 		if network, err := stdnet.NewNet(); err == nil {

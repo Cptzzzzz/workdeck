@@ -133,14 +133,17 @@ test("modes share the terminal and the workspace edits and saves files", async (
     const tabsBox = await page.locator(".workbench-tabs").boundingBox();
     expect(tabsBox?.y).toBe(0);
     await expect(
-      page.getByRole("button", { name: "example.txt", exact: true }),
+      page.getByRole("treeitem", { name: "example.txt", exact: true }),
     ).toBeVisible();
     await expect(
       page.getByRole("button", { name: "重命名 example.txt" }),
     ).toHaveCount(0);
     await page
-      .getByRole("button", { name: "example.txt", exact: true })
+      .getByRole("treeitem", { name: "example.txt", exact: true })
       .click({ button: "right" });
+    await expect(
+      page.getByRole("menuitem", { name: "打开 example.txt" }),
+    ).toBeVisible();
     await expect(
       page.getByRole("menuitem", { name: "重命名 example.txt" }),
     ).toBeVisible();
@@ -154,12 +157,20 @@ test("modes share the terminal and the workspace edits and saves files", async (
     await expect(
       page.getByRole("menu", { name: "example.txt 的操作" }),
     ).toBeHidden();
+    await page
+      .locator('[data-tree-path="example.txt"] .file-tree-row')
+      .dragTo(page.locator(".workbench-editor"));
+    await expect(
+      page
+        .locator(".workbench-tabs .workbench-tab")
+        .filter({ hasText: "example.txt" }),
+    ).toBeVisible();
     const network = page.locator(".terminal-statusbar .terminal-network");
     await expect(network).toBeVisible();
     const sizeBeforeDetails = await page
       .locator(".terminal-screen")
       .boundingBox();
-    await network.locator("summary").click();
+    await network.locator("summary").first().click();
     await expect(network.getByLabel("WebSocket 中转指标")).toBeVisible();
     await expect(network.getByLabel("WebRTC 直连指标")).toBeVisible();
     const sizeWithDetails = await page
@@ -210,10 +221,10 @@ test("modes share the terminal and the workspace edits and saves files", async (
       })
       .toBe("upload from browser\n");
     await expect(
-      page.getByRole("button", { name: "uploaded.txt", exact: true }),
+      page.getByRole("treeitem", { name: "uploaded.txt", exact: true }),
     ).toBeVisible();
     await page
-      .getByRole("button", { name: "uploaded.txt", exact: true })
+      .getByRole("treeitem", { name: "uploaded.txt", exact: true })
       .click({ button: "right" });
     await page.getByRole("menuitem", { name: "下载 uploaded.txt" }).click();
     await expect
@@ -287,17 +298,17 @@ test("modes share the terminal and the workspace edits and saves files", async (
     writeFileSync(path.join(dir, "added-after-open.txt"), "new\n");
     await page.getByRole("button", { name: "刷新文件树" }).click();
     await expect(
-      page.getByRole("button", { name: "added-after-open.txt", exact: true }),
+      page.getByRole("treeitem", { name: "added-after-open.txt", exact: true }),
     ).toBeVisible();
     await page
-      .getByRole("button", { name: "example.txt", exact: true })
+      .getByRole("treeitem", { name: "example.txt", exact: true })
       .click();
     await expect(page.locator(".monaco-editor")).toBeVisible();
     const editor = page.locator(".monaco-editor textarea.inputarea");
     await editor.focus();
     await page.keyboard.press("ControlOrMeta+A");
     await page.keyboard.insertText("saved from workspace\n");
-    await page.getByRole("button", { name: "保存", exact: true }).click();
+    await page.getByRole("button", { name: "保存文件", exact: true }).click();
     await expect
       .poll(() => readFileSync(path.join(dir, "example.txt"), "utf8"))
       .toBe("saved from workspace\n");
@@ -310,7 +321,7 @@ test("modes share the terminal and the workspace edits and saves files", async (
     ).toBeVisible();
     await page.getByRole("button", { name: "工作区模式" }).click();
     await page
-      .getByRole("button", { name: "example.txt", exact: true })
+      .getByRole("treeitem", { name: "example.txt", exact: true })
       .last()
       .click();
     await expect(page.locator(".monaco-editor")).toContainText(
@@ -500,8 +511,8 @@ test("modes share the terminal and the workspace edits and saves files", async (
         original.call(this, data);
       };
     });
-    await page.getByRole("button", { name: "保存", exact: true }).click();
-    await expect(page.getByRole("button", { name: "保存中…" })).toBeVisible();
+    await page.getByRole("button", { name: "保存文件", exact: true }).click();
+    await expect(page.locator(".workbench-save-state")).toHaveText("正在保存");
     const reopenedEditor = page.locator(".monaco-editor textarea.inputarea");
     await reopenedEditor.focus();
     await page.keyboard.press("ControlOrMeta+A");
@@ -516,7 +527,7 @@ test("modes share the terminal and the workspace edits and saves files", async (
     await page.evaluate(() => {
       WebSocket.prototype.send = (window as any).workbenchOriginalSend;
     });
-    await page.getByRole("button", { name: "保存", exact: true }).click();
+    await page.getByRole("button", { name: "保存文件", exact: true }).click();
     await expect
       .poll(() => readFileSync(path.join(dir, "example.txt"), "utf8"))
       .toBe("new edits during save\n");

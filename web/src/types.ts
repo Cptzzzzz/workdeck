@@ -29,6 +29,7 @@ export type ComputeNode = {
   capabilities?: string[];
 };
 export type TerminalRecord = {
+  workspace_id?: string;
   kind?: "terminal" | "codex";
   id: string;
   node_id: string;
@@ -66,7 +67,7 @@ export type TerminalRecord = {
     };
   };
 };
-export type Snapshot = { nodes: ComputeNode[]; terminals: TerminalRecord[] };
+export type Snapshot = { nodes: ComputeNode[]; terminals: TerminalRecord[]; terminal_purge?: boolean };
 export type User = { username: string; csrf: string };
 
 export type RenameTarget = {

@@ -49,16 +49,12 @@ WORKDECK_TEST_PASSWORD_FILE=../.secrets/administrator.txt \
 | --- | --- |
 | `WORKDECK_DIRECT_ACCEPTANCE=1` | 执行真实 DataChannel 及直连回退验收，需环境允许建立本地或公网直连 |
 | `WORKDECK_FILE_TEST_ROOT` | 指定独立测试目录，运行工作区文件及多终端切换验收；测试会创建并删除自己的文件和终端 |
-| `WORKDECK_TEST_ALT_MODE=tailnet` | 与直连验收开关同时设置时，让独立候选测试使用节点的 Tailscale 接口；测试节点需要该接口 |
-| `WORKDECK_TEST_ALT_FROM_DIRECT=1` | 与直连验收开关同时设置时，验证从现有直连经有序切换迁移到更优候选 |
-| `WORKDECK_TEST_TAILNET_HOST` 和 `WORKDECK_TEST_PUBLIC_HOST` | 显式指定测试用 Tailnet 主机名与公网 TLS 域名，运行节点侧 Tailnet 备用连接和证书校验测试 |
 | `WORKDECK_RECOVERY=1` | 执行服务重启恢复验收，需配置测试用 SSH 目标与服务管理权限 |
 | `WORKDECK_CODEX=1` | 执行节点已安装 Codex 的 TUI 显示验收，不提交模型任务 |
 | `WORKDECK_OFFLINE_ACCEPTANCE=1` | 允许 Python 离线终止验收停止本机用户 Agent，仅用于隔离环境 |
 | `WORKDECK_ROOT_ACCEPTANCE=1` | 执行 root 计算节点验收，需匹配的节点及重启权限 |
 | `WORKDECK_FILE_RATE_ACCEPTANCE=1` | 验证同一账户的并发文件上传下载共享限速；仅用于配置了 262144 字节/秒、独立数据目录和回环 Hub 的测试 Agent，同时指定 `WORKDECK_FILE_TEST_ROOT` 和测试节点名称 |
 | `WORKDECK_ARCHIVE_ACCEPTANCE=1` | 在支持旧操作查询的隔离节点验证旧修订日志和本地记录恢复；设置 `WORKDECK_ARCHIVE_DIRECT=1` 可强制测试文件 WebRTC 直连 |
-| `WORKDECK_PENDING_DIRECT=1` | 在独立回环节点强制通过文件 WebRTC 直连验证节点待处理写入的核对和竞争保护 |
 
 各用例的其他参数以 `web/tests/` 中的实际读取项为准。重启测试会短暂断开查看者，只应在隔离环境或明确维护窗口执行。
 

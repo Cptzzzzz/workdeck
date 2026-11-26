@@ -18,6 +18,7 @@ import (
 
 	"golang.org/x/time/rate"
 	"workdeck/internal/files"
+	"workdeck/internal/protocol"
 )
 
 // A pool belongs to one authenticated Agent control connection. It never
@@ -38,6 +39,8 @@ func newFileWorkerPool(agent *Agent) *fileWorkerPool {
 }
 
 func (p *fileWorkerPool) forTerminal(ctx context.Context, terminalID string) (*fileWorkerClient, error) {
+	p.agent.workspaceMutation.Lock()
+	defer p.agent.workspaceMutation.Unlock()
 	if !validID(terminalID) || !validID(p.agent.identity.NodeID) {
 		return nil, errors.New("invalid node or terminal ID")
 	}
@@ -46,6 +49,13 @@ func (p *fileWorkerPool) forTerminal(ctx context.Context, terminalID string) (*f
 	p.agent.sessions.mu.Unlock()
 	if err != nil || session.ID != terminalID {
 		return nil, errors.New("terminal record unavailable")
+	}
+	return p.workerForSession(ctx, session, false)
+}
+
+func (p *fileWorkerPool) workerForSession(ctx context.Context, session protocol.Session, existingOnly bool) (*fileWorkerClient, error) {
+	if !validID(session.ID) || !validID(p.agent.identity.NodeID) {
+		return nil, errors.New("invalid node or terminal ID")
 	}
 	current, err := serviceUser()
 	if err != nil {
@@ -70,6 +80,21 @@ func (p *fileWorkerPool) forTerminal(ctx context.Context, terminalID string) (*f
 	accountKey := account.Uid + "\x00" + account.HomeDir + "\x00" + account.Username
 	if worker := p.workers[accountKey]; worker != nil && worker.alive() {
 		return worker, nil
+	}
+	stateDir := filepath.Join(account.HomeDir, ".local", "share", "workdeck", "file-worker", p.agent.identity.NodeID)
+	if p.statePath != nil {
+		stateDir = p.statePath(account, p.agent.identity.NodeID)
+	}
+	if !filepath.IsAbs(stateDir) {
+		return nil, errors.New("file worker state path must be absolute")
+	}
+	// A terminal that never opened a workspace needs no new worker or database.
+	if existingOnly {
+		if _, err := os.Stat(filepath.Join(stateDir, "files.db")); errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		} else if err != nil {
+			return nil, err
+		}
 	}
 	binary := p.selfBinary
 	if binary == "" {
@@ -101,13 +126,6 @@ func (p *fileWorkerPool) forTerminal(ctx context.Context, terminalID string) (*f
 	if err != nil || strings.TrimSpace(string(version)) != p.agent.version {
 		return nil, errors.New("file worker version unavailable or mismatched")
 	}
-	stateDir := filepath.Join(account.HomeDir, ".local", "share", "workdeck", "file-worker", p.agent.identity.NodeID)
-	if p.statePath != nil {
-		stateDir = p.statePath(account, p.agent.identity.NodeID)
-	}
-	if !filepath.IsAbs(stateDir) {
-		return nil, errors.New("file worker state path must be absolute")
-	}
 	// The manager explicitly terminates this process group on disconnect. Using
 	// the connection context in exec.CommandContext would kill only runuser and
 	// could leave its child alive with a stale authorization lease.
@@ -136,6 +154,32 @@ func (p *fileWorkerPool) forTerminal(ctx context.Context, terminalID string) (*f
 	worker.fileLimiter = p.agent.fileLimiter(account.Uid)
 	p.workers[accountKey] = worker
 	return worker, nil
+}
+
+// Workspace registration and terminal deletion share workspaceMutation. A
+// worker can be retired only after its database confirms the last workspace
+// was removed; other terminals may still be serving files through this worker.
+func (p *fileWorkerPool) purgeWorkspaceResources(ctx context.Context, session protocol.Session) error {
+	worker, err := p.workerForSession(ctx, session, true)
+	if err != nil || worker == nil {
+		return err
+	}
+	var result struct{ Idle bool }
+	if err := worker.Call(ctx, "terminal.purge", "", 0, map[string]string{"terminal_id": session.ID}, &result); err != nil {
+		return err
+	}
+	if result.Idle {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		for key, current := range p.workers {
+			if current == worker {
+				worker.Close()
+				delete(p.workers, key)
+				break
+			}
+		}
+	}
+	return nil
 }
 
 // A root Agent must not execute a foreign-account worker from a path that an

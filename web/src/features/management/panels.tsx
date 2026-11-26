@@ -3,13 +3,13 @@ import { useState, useSyncExternalStore } from "react";
 import {
   LogOut,
   Plus,
+  Search,
   Server,
   Settings2,
   TerminalSquare,
   UserRound,
 } from "lucide-react";
 import type { ComputeNode, TerminalRecord } from "../../types";
-import { api } from "../../services/api";
 import { codexStatus, isCodexTask } from "../../codex-status";
 import { FeishuSettings } from "./feishu-settings";
 import { HardwareDetails } from "./hardware-details";
@@ -44,46 +44,47 @@ export function SessionsPanel({
   onTerminate: (terminal: TerminalRecord) => void;
 }) {
   const [query, setQuery] = useState("");
-  const [showEnded, setShowEnded] = useState(false);
   const shown = terminals.filter(
     (t) =>
-      (showEnded || t.state !== "closed") &&
-      `${t.name} ${t.cwd} ${t.task?.tags || ""} ${t.task?.note || ""} ${nodes.find((n) => n.id === t.node_id)?.name || ""}`
+      t.state !== "closed" &&
+      `${t.name} ${t.cwd} ${nodes.find((n) => n.id === t.node_id)?.name || ""}`
         .toLowerCase()
         .includes(query.toLowerCase()),
   );
   return (
-    <div className="management-panel">
-      <div className="modal-symbol">
-        <TerminalSquare size={24} />
-      </div>
-      <h2>会话管理</h2>
-      <p className="modal-description">
-        选择会话继续工作；已结束的会话可查看其工作区文件。
-      </p>
+    <div className="management-panel management-panel-sessions">
+      <header className="management-heading">
+        <span className="management-heading-icon">
+          <TerminalSquare size={20} />
+        </span>
+        <div>
+          <h2>会话管理</h2>
+          <p>选择会话继续工作。</p>
+        </div>
+        <span className="management-count">{shown.length} 个会话</span>
+      </header>
       <div className="management-toolbar">
-        <input
-          aria-label="搜索会话"
-          placeholder="搜索会话、节点或目录"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-        />
-        <button className="secondary" onClick={onCreate}>
-          <Plus size={15} />
-          新建终端
-        </button>
-        <button className="secondary" onClick={onCreateCodex}>
-          新建 Codex
-        </button>
+        <label className="management-search">
+          <Search size={16} />
+          <input
+            aria-label="搜索会话"
+            placeholder="搜索会话、节点或目录"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+        </label>
+
+        <div className="management-toolbar-actions">
+          <button className="secondary" onClick={onCreate}>
+            <Plus size={15} />
+            新建终端
+          </button>
+          <button className="primary" onClick={onCreateCodex}>
+            <Plus size={15} />
+            新建 Codex
+          </button>
+        </div>
       </div>
-      <label className="management-check">
-        <input
-          type="checkbox"
-          checked={showEnded}
-          onChange={(e) => setShowEnded(e.target.checked)}
-        />
-        显示已终止
-      </label>
       <div className="management-list">
         {shown.map((t) => {
           const node = nodes.find((n) => n.id === t.node_id);
@@ -103,6 +104,21 @@ export function SessionsPanel({
                         error: "启动失败",
                       } as Record<string, string>
                     )[t.state] || t.state;
+          const codexSignal =
+            isCodexTask(t) && state === "运行中"
+              ? codexStatus(t, node)
+              : null;
+          const codexExecution =
+            isCodexTask(t) && state === "运行中"
+              ? (codexSignal?.text ?? "等待 Codex 状态")
+              : null;
+          const stateTone = codexExecution
+            ? (codexSignal?.kind ?? "unknown")
+            : state === "运行中"
+              ? "online"
+              : state === "节点离线"
+                ? "offline"
+                : "";
           const canOpen =
             !!node?.online &&
             ["running", "exited", "creating"].includes(t.state) &&
@@ -118,67 +134,27 @@ export function SessionsPanel({
           return (
             <div className="management-item" key={t.id}>
               <div className="management-item-text">
-                <b>
+                <b className="management-item-title">
                   {t.name}
                   {active === t.id ? " · 当前" : ""}
                 </b>
-                <small>
-                  {isCodexTask(t) ? "Codex 任务" : "普通终端"} ·{" "}
-                  {node?.name || "未知节点"} · {state}
+                <div className="management-item-meta">
+                  <span
+                    className={`management-badge ${stateTone ? `is-${stateTone}` : ""}`}
+                  >
+                    {codexExecution || state}
+                  </span>
+                  {codexExecution && <span>终端运行中</span>}
+                  <span>{isCodexTask(t) ? "Codex 任务" : "普通终端"}</span>
+                  <span>{node?.name || "未知节点"}</span>
+                </div>
+                <small className="session-directory" title={t.cwd}>
+                  {t.cwd}
                 </small>
-                <small title={t.cwd}>{t.cwd}</small>
-                {t.task?.important && <small>★ 重要任务</small>}
-                {t.task?.manual_status && (
-                  <small>
-                    手动状态：
-                    {
-                      (
-                        {
-                          doing: "进行中",
-                          waiting: "等待处理",
-                          done: "已完成",
-                        } as Record<string, string>
-                      )[t.task.manual_status]
-                    }
-                  </small>
-                )}
-                {t.task?.tags && <small>标签：{t.task.tags}</small>}
-                {t.task?.note && <small>备注：{t.task.note}</small>}
-                {t.task?.codex?.managed && (
-                  <>
-                    <small>
-                      {codexStatus(t, node)?.text || "受管 Codex 状态未知"}
-                    </small>
-                    {t.task.codex.thread_id && (
-                      <small>
-                        Codex 会话：<code>{t.task.codex.thread_id}</code>
-                      </small>
-                    )}
-                    {t.task.codex.goal && (
-                      <small>
-                        Goal 用量：
-                        {t.task.codex.goal.tokens_used.toLocaleString()} /{" "}
-                        {t.task.codex.goal.token_budget?.toLocaleString() ||
-                          "不限"}{" "}
-                        tokens · {t.task.codex.goal.time_used_seconds} 秒
-                      </small>
-                    )}
-                  </>
-                )}
-                {t.task?.codex_completed_at && (
-                  <small>
-                    Codex 最近一轮结束：
-                    {new Date(t.task.codex_completed_at).toLocaleString()}{" "}
-                    {!node?.online && "（节点离线，信息可能过期）"}
-                  </small>
-                )}
-                {isCodexTask(t) && !t.task?.codex_completed_at && (
-                  <small>Codex：尚未收到轮次结束事件</small>
-                )}
-                <TaskEditor terminal={t} />
               </div>
               <div className="management-item-actions">
                 <button
+                  className="management-action-open"
                   disabled={fileOnly ? !canBrowse : !canOpen}
                   title={
                     fileOnly && !canBrowse
@@ -189,9 +165,19 @@ export function SessionsPanel({
                 >
                   {fileOnly ? "查看文件" : "打开"}
                 </button>
-                <button onClick={() => onRename(t)}>重命名</button>
+                <button
+                  className="management-action-secondary"
+                  onClick={() => onRename(t)}
+                >
+                  重命名
+                </button>
                 {t.desired_state !== "closed" && t.state !== "closed" && (
-                  <button onClick={() => onTerminate(t)}>终止</button>
+                  <button
+                    className="management-action-danger"
+                    onClick={() => onTerminate(t)}
+                  >
+                    终止
+                  </button>
                 )}
               </div>
             </div>
@@ -202,93 +188,6 @@ export function SessionsPanel({
         )}
       </div>
     </div>
-  );
-}
-
-function TaskEditor({ terminal }: { terminal: TerminalRecord }) {
-  const [note, setNote] = useState(terminal.task?.note || "");
-  const [tags, setTags] = useState(terminal.task?.tags || "");
-  const [important, setImportant] = useState(terminal.task?.important || false);
-  const [manualStatus, setManualStatus] = useState(
-    terminal.task?.manual_status || "",
-  );
-  const [message, setMessage] = useState("");
-  const save = async () => {
-    try {
-      await api(`/terminals/${terminal.id}/task`, {
-        method: "PUT",
-        body: JSON.stringify({
-          note,
-          tags,
-          important,
-          manual_status: manualStatus,
-        }),
-      });
-      setMessage("已保存，列表稍后更新");
-    } catch (error) {
-      setMessage((error as Error).message);
-    }
-  };
-  return (
-    <details
-      className="task-editor"
-      onToggle={(event) => {
-        if (event.currentTarget.open) {
-          setNote(terminal.task?.note || "");
-          setTags(terminal.task?.tags || "");
-          setImportant(terminal.task?.important || false);
-          setManualStatus(terminal.task?.manual_status || "");
-        }
-      }}
-    >
-      <summary>任务详情</summary>
-      <label>
-        标签
-        <input
-          value={tags}
-          maxLength={300}
-          placeholder="例如：后端、待检查"
-          onChange={(e) => setTags(e.target.value)}
-        />
-      </label>
-      <label>
-        备注
-        <textarea
-          value={note}
-          maxLength={2000}
-          rows={2}
-          onChange={(e) => setNote(e.target.value)}
-        />
-      </label>
-      <label>
-        手动状态
-        <Select
-          aria-label="手动状态"
-          value={manualStatus}
-          options={[
-            { value: "", label: "未设置" },
-            { value: "doing", label: "进行中" },
-            { value: "waiting", label: "等待处理" },
-            { value: "done", label: "已完成" },
-          ]}
-          onChange={setManualStatus}
-        />
-      </label>
-      <label className="management-check">
-        <input
-          type="checkbox"
-          checked={important}
-          onChange={(e) => setImportant(e.target.checked)}
-        />
-        标记为重要
-      </label>
-      <button onClick={() => void save()}>保存任务信息</button>
-      <p>
-        点击“新建 Codex”，直接跟踪轮次与 Goal。普通终端中的 Codex
-        可通过节点管理启用 Hooks 跟踪。
-      </p>
-      {message && <small role="status">{message}</small>}
-    </details>
   );
 }
 
@@ -307,90 +206,112 @@ export function NodesPanel({
   onRename: (node: ComputeNode) => void;
   onRevoke: (node: ComputeNode) => void;
 }) {
-  const [hookMessage, setHookMessage] = useState("");
   return (
-    <div className="management-panel">
-      <div className="modal-symbol">
-        <Server size={24} />
-      </div>
-      <h2>节点管理</h2>
-      <p className="modal-description">
-        查看计算节点的连接状态、运行账户和硬件信息。
-      </p>
-      <div className="management-toolbar">
-        <span>
+    <div className="management-panel management-panel-nodes">
+      <header className="management-heading">
+        <span className="management-heading-icon">
+          <Server size={20} />
+        </span>
+        <div>
+          <h2>节点管理</h2>
+          <p>查看计算节点的连接状态、运行账户和硬件信息。</p>
+        </div>
+        <span className="management-count">
           {nodes.filter((n) => n.online).length} / {nodes.length} 台在线
         </span>
-        <button className="secondary" onClick={onJoin}>
+      </header>
+      <div className="management-toolbar">
+        <span className="management-toolbar-caption">
+          {nodes.length ? "管理接入节点及其运行环境" : "还没有接入计算节点"}
+        </span>
+        <button className="primary" onClick={onJoin}>
           <Plus size={15} />
           接入节点
         </button>
       </div>
       <div className="management-list">
         {nodes.map((n) => (
-          <div className="management-item" key={n.id}>
-            <div className="management-item-text">
-              <b>{n.name}</b>
-              <small>
-                {n.online ? "在线" : "离线"} · {n.platform || "等待首次连接"}
-                {n.run_user ? ` · ${n.run_user}` : ""}
-              </small>
-              <small>
+          <div className="management-item node-management-item" key={n.id}>
+            <div className="node-management-heading">
+              <div className="node-management-mark">
+                <Server size={18} />
+              </div>
+              <div className="node-management-title">
+                <b>{n.name}</b>
+                <div className="management-item-meta">
+                  <span
+                    className={`management-badge ${n.online ? "is-online" : "is-offline"}`}
+                  >
+                    {n.online ? "在线" : "离线"}
+                  </span>
+                  <span>{n.platform || "等待首次连接"}</span>
+                  {n.run_user && <span>运行用户：{n.run_user}</span>}
+                </div>
+              </div>
+              <span className="node-session-count">
                 {
                   terminals.filter(
                     (t) => t.node_id === n.id && t.state !== "closed",
                   ).length
                 }{" "}
-                个会话
-              </small>
-              <small>
-                Codex 默认代理：{n.has_codex_proxy ? "已配置" : "未配置"}
-              </small>
-              <HardwareDetails node={n} />
+                个运行会话
+              </span>
             </div>
-            <div className="management-item-actions">
-              <button onClick={() => onProxy(n)}>代理设置</button>
-              <button onClick={() => onRename(n)}>重命名</button>
-              <button
-                disabled={
-                  !n.online || !n.capabilities?.includes("codex-hooks-v1")
-                }
-                onClick={() => {
-                  setHookMessage("正在配置 Codex 跟踪…");
-                  void api(`/nodes/${n.id}/codex-hooks`, {
-                    method: "POST",
-                    body: "{}",
-                  }).then(
-                    () =>
-                      setHookMessage(
-                        `${n.name}：配置已合并。下次启动 Codex 后运行 /hooks，审核并信任 Workdeck Hooks。`,
-                      ),
-                    (e) => setHookMessage((e as Error).message),
-                  );
-                }}
-              >
-                启用 Codex 跟踪
-              </button>
-              <button
-                disabled={
-                  !n.online || !n.capabilities?.includes("codex-hooks-v1")
-                }
-                onClick={() => {
-                  setHookMessage("正在移除 Workdeck 的 Codex Hooks…");
-                  void api(`/nodes/${n.id}/codex-hooks`, {
-                    method: "DELETE",
-                  }).then(
-                    () =>
-                      setHookMessage(
-                        `${n.name}：已移除 Workdeck 配置，其他 Hooks 保留。已启动的 Codex 可能继续使用已加载的配置。`,
-                      ),
-                    (e) => setHookMessage((e as Error).message),
-                  );
-                }}
-              >
-                移除跟踪
-              </button>
-              <button onClick={() => onRevoke(n)}>撤销接入</button>
+            <div className="node-management-facts">
+              <span>
+                Codex 状态跟踪
+                <b>
+                  {n.capabilities?.includes("codex-hooks-v1")
+                    ? "接入时自动安装"
+                    : "需更新节点 Agent"}
+                </b>
+              </span>
+              <span>
+                Codex 默认代理
+                <b>{n.has_codex_proxy ? "已配置" : "未配置"}</b>
+              </span>
+            </div>
+            <HardwareDetails node={n} />
+            <div className="node-management-actions">
+              <div className="node-primary-actions">
+                <button
+                  className="management-action-open"
+                  onClick={() => onProxy(n)}
+                >
+                  代理设置
+                </button>
+                <button
+                  className="management-action-secondary"
+                  onClick={() => onRename(n)}
+                >
+                  重命名
+                </button>
+              </div>
+              <section className="node-tracking-card">
+                <div>
+                  <strong>Codex 状态跟踪</strong>
+                  <p>
+                    {n.capabilities?.includes("codex-hooks-v1")
+                      ? "Workdeck 会在节点连接时自动配置 Hooks，不需要逐台手动安装。首次启动 Codex 时，仍需在 /hooks 中审核并信任 Workdeck Hooks。"
+                      : "此节点 Agent 版本不支持自动配置。更新 Agent 后，Workdeck 会在节点连接时自动安装；首次启动 Codex 时仍需在 /hooks 中审核并信任。"}
+                  </p>
+                </div>
+              </section>
+              <section className="node-revoke-card">
+                <div>
+                  <strong>撤销此节点的 Workdeck 身份</strong>
+                  <p>
+                    收回节点接入权限，结束其 Workdeck 终端及后台进程。离线节点下次连接时执行清理。项目文件会保留。
+                  </p>
+                </div>
+                <button
+                  className="management-action-danger"
+                  title="撤销节点身份会关闭该节点的 Workdeck 终端并清理其运行资源。项目文件会保留。"
+                  onClick={() => onRevoke(n)}
+                >
+                  撤销节点身份
+                </button>
+              </section>
             </div>
           </div>
         ))}
@@ -398,11 +319,6 @@ export function NodesPanel({
           <p className="management-empty">尚未接入计算节点。</p>
         )}
       </div>
-      {hookMessage && (
-        <p role="status" className="modal-description">
-          {hookMessage}
-        </p>
-      )}
     </div>
   );
 }
@@ -508,7 +424,7 @@ export function SettingsPanel({
         停止输入后自动保存文件
       </label>
       <p className="modal-description">
-        默认关闭；遇到冲突、连接中断或保存结果待确认时暂停。
+        默认关闭；遇到冲突、连接中断或草稿存储错误时暂停。
       </p>
       <label className="management-check">
         <input

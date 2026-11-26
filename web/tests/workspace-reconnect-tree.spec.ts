@@ -8,6 +8,10 @@ import {
 } from "node:fs";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
+import {
+  expandWorkspaceFolder,
+  reopenWorkspaceSession,
+} from "./helpers/workspace";
 
 const root = process.env.WORKDECK_FILE_TEST_ROOT,
   nodeName = process.env.WORKDECK_TEST_NODE_NAME,
@@ -99,16 +103,15 @@ test("offline tree and drafts survive reconnect and reconcile safely", async ({
       ).trim();
     const pid = pane();
     await page.reload();
-    await page.getByRole("button", { name, exact: true }).click();
-    await page.getByRole("button", { name: "工作区模式" }).click();
-    await page.getByRole("button", { name: "sub", exact: true }).click();
-    const filter = page.getByLabel(/筛选所选目录/);
+    await reopenWorkspaceSession(page, name);
+    await expandWorkspaceFolder(page, "sub");
+    const filter = page.getByRole("textbox", { name: /筛选目录/ });
     await filter.fill("one");
-    await page.getByRole("button", { name: "筛选", exact: true }).click();
+    await page.getByRole("button", { name: "筛选文件", exact: true }).click();
     await expect(
-      page.getByRole("button", { name: "two.txt", exact: true }),
+      page.getByRole("treeitem", { name: "two.txt", exact: true }),
     ).toHaveCount(0);
-    await page.getByRole("button", { name: "one.txt", exact: true }).click();
+    await page.getByRole("treeitem", { name: "one.txt", exact: true }).click();
     const editor = page.locator(".monaco-editor textarea.inputarea");
     const screen = page.locator(".monaco-editor .view-lines");
     await expect(screen).toContainText("original");
@@ -117,8 +120,9 @@ test("offline tree and drafts survive reconnect and reconcile safely", async ({
     await page.keyboard.insertText("unsaved local draft");
     await page.getByRole("button", { name: "终端模式" }).click();
     await page.getByRole("button", { name: "工作区模式" }).click();
+    await expandWorkspaceFolder(page, "sub");
     await expect(
-      page.getByRole("button", { name: "one.txt", exact: true }),
+      page.getByRole("treeitem", { name: "one.txt", exact: true }),
     ).toBeVisible();
     await expect(filter).toHaveValue("one");
     await expect(screen).toContainText("unsaved local draft");
@@ -132,11 +136,11 @@ test("offline tree and drafts survive reconnect and reconcile safely", async ({
       page.getByText(/文件连接不可用，以下是上次读取的目录/),
     ).toBeVisible();
     await expect(
-      page.getByRole("button", { name: "one.txt", exact: true }),
+      page.getByRole("treeitem", { name: "one.txt", exact: true }),
     ).toBeDisabled();
     await page.waitForTimeout(4200);
     await expect(
-      page.getByRole("button", { name: "one.txt", exact: true }),
+      page.getByRole("treeitem", { name: "one.txt", exact: true }),
     ).toBeVisible();
     await expect(screen).toContainText("unsaved local draft");
     expect(pane()).toBe(pid);
@@ -147,11 +151,11 @@ test("offline tree and drafts survive reconnect and reconcile safely", async ({
     writeFileSync(path.join(dir, "sub", "one.txt"), "external change");
     await page.unroute("**/api/workspaces/*/connections");
     await expect(
-      page.getByRole("button", { name: "one-new.txt", exact: true }),
+      page.getByRole("treeitem", { name: "one-new.txt", exact: true }),
     ).toBeVisible({ timeout: 20000 });
     await expect(filter).toHaveValue("one");
     await expect(
-      page.getByRole("button", { name: "two.txt", exact: true }),
+      page.getByRole("treeitem", { name: "two.txt", exact: true }),
     ).toHaveCount(0);
     await expect(screen).toContainText("unsaved local draft");
     await expect(

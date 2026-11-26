@@ -36,7 +36,7 @@ func OpenStore(dir, user, passwordFile string) (*Store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	schema := `PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;
+	schema := `PRAGMA secure_delete=ON; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;
  CREATE TABLE IF NOT EXISTS accounts(username TEXT PRIMARY KEY,password_hash BLOB NOT NULL);
  CREATE TABLE IF NOT EXISTS logins(hash TEXT PRIMARY KEY,username TEXT NOT NULL,expires INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS enrollments(hash TEXT PRIMARY KEY,expires INTEGER NOT NULL);
@@ -182,6 +182,18 @@ func OpenStore(dir, user, passwordFile string) (*Store, error) {
 			return nil, e
 		}
 	}
+	// The queue contains only the identifiers needed for offline process cleanup.
+	if _, err = db.Exec(`CREATE TABLE IF NOT EXISTS terminal_cleanup(id TEXT PRIMARY KEY,node_id TEXT NOT NULL);
+ CREATE TRIGGER IF NOT EXISTS purge_terminal BEFORE DELETE ON terminals BEGIN
+ INSERT OR IGNORE INTO terminal_cleanup SELECT OLD.id,OLD.node_id WHERE EXISTS(SELECT 1 FROM nodes WHERE id=OLD.node_id AND revoked=0);
+ DELETE FROM terminal_tasks WHERE terminal_id=OLD.id;
+ DELETE FROM workspaces WHERE terminal_id=OLD.id;
+ DELETE FROM feishu_outbox WHERE terminal_id=OLD.id;
+ END;
+ DELETE FROM terminals WHERE desired_state='closed';`); err != nil {
+		db.Close()
+		return nil, err
+	}
 	_ = os.Chmod(filepath.Join(dir, "workdeck.db"), 0600)
 	return &Store{db}, nil
 }
@@ -202,19 +214,20 @@ type Node struct {
 	Capabilities  []string               `json:"capabilities"`
 }
 type Terminal struct {
-	Kind      string    `json:"kind"`
-	ID        string    `json:"id"`
-	NodeID    string    `json:"node_id"`
-	Name      string    `json:"name"`
-	Cwd       string    `json:"cwd"`
-	Desired   string    `json:"desired_state"`
-	State     string    `json:"state"`
-	CreatedAt string    `json:"created_at"`
-	UpdatedAt string    `json:"updated_at"`
-	Error     string    `json:"error"`
-	ExitCode  *int      `json:"exit_code"`
-	Viewers   int       `json:"viewers"`
-	Task      *TaskInfo `json:"task,omitempty"`
+	WorkspaceID string    `json:"workspace_id,omitempty"`
+	Kind        string    `json:"kind"`
+	ID          string    `json:"id"`
+	NodeID      string    `json:"node_id"`
+	Name        string    `json:"name"`
+	Cwd         string    `json:"cwd"`
+	Desired     string    `json:"desired_state"`
+	State       string    `json:"state"`
+	CreatedAt   string    `json:"created_at"`
+	UpdatedAt   string    `json:"updated_at"`
+	Error       string    `json:"error"`
+	ExitCode    *int      `json:"exit_code"`
+	Viewers     int       `json:"viewers"`
+	Task        *TaskInfo `json:"task,omitempty"`
 }
 
 type TaskInfo struct {

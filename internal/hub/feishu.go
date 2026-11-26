@@ -367,24 +367,44 @@ func (h *Hub) feishuTest(w http.ResponseWriter, r *http.Request, _ login) {
 func noticeText(kind string) (string, string) {
 	switch kind {
 	case "goal_complete":
-		return "Codex Goal 已完成", "目标已完成"
+		return "Goal 已完成", "目标已完成"
 	case "turn_complete":
-		return "Codex 本轮已结束", "本轮已结束"
+		return "本轮已结束", "本轮已结束"
 	case "turn_possible":
-		return "Codex 可能已结束", "请打开终端确认任务状态"
+		return "可能已结束", "请打开终端确认任务状态"
 	case "goal_paused":
-		return "Codex Goal 已暂停", "需要你查看"
+		return "Goal 已暂停", "需要你查看"
 	case "goal_blocked":
-		return "Codex Goal 受阻", "需要你处理"
+		return "Goal 受阻", "需要你处理"
 	case "goal_budget_limited":
-		return "Codex Goal 预算已耗尽", "需要你处理"
+		return "Goal 预算已耗尽", "需要你处理"
 	case "goal_usage_limited":
-		return "Codex Goal 达到用量限制", "需要你处理"
+		return "Goal 达到用量限制", "需要你处理"
 	case "interrupted":
-		return "Codex 已中断", "需要你查看"
+		return "任务已中断", "需要你查看"
 	default:
-		return "Codex 需要处理", "可能需要输入或确认"
+		return "需要处理", "可能需要输入或确认"
 	}
+}
+
+func feishuTaskTitle(name, status string) string {
+	name = strings.Join(strings.Fields(name), " ")
+	status = strings.Join(strings.Fields(status), " ")
+	if status == "" {
+		status = "状态已更新"
+	}
+	if name == "" {
+		name = "Codex 任务"
+	}
+	runes := []rune(name)
+	maxName := 64 - len([]rune(status)) - len([]rune(" · "))
+	if maxName < 1 {
+		return status
+	}
+	if len(runes) > maxName {
+		name = string(runes[:maxName-1]) + "…"
+	}
+	return name + " · " + status
 }
 
 func feishuBeijingTime(value string) string {
@@ -431,7 +451,8 @@ func (h *Hub) deliverFeishuNotice(ctx context.Context) {
 			}
 		}
 	}
-	title, description := noticeText(kind)
+	status, description := noticeText(kind)
+	title := feishuTaskTitle(name, status)
 	body := fmt.Sprintf("任务：%s\n节点：%s\n状态：%s\n时间：%s", name, node, description, feishuBeijingTime(observed))
 	messageID, e := h.feishuClient().send(ctx, cfg, key[:32], title, body, h.cfg.PublicURL+"/?terminal="+terminal, "打开此终端")
 	if e == nil {

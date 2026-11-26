@@ -9,6 +9,7 @@ import {
 } from "node:fs";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
+import { reopenWorkspaceSession } from "./helpers/workspace";
 import os from "node:os";
 
 const root = process.env.WORKDECK_FILE_TEST_ROOT,
@@ -103,9 +104,8 @@ test("old workspace revisions export both page and stored drafts after another d
       ).trim();
     const pid = pane();
     await page.reload();
-    await page.getByRole("button", { name, exact: true }).click();
-    await page.getByRole("button", { name: "工作区模式" }).click();
-    await page.getByRole("button", { name: "same.txt", exact: true }).click();
+    await reopenWorkspaceSession(page, name);
+    await page.getByRole("treeitem", { name: "same.txt", exact: true }).click();
     const editor = page.locator(".monaco-editor textarea.inputarea");
     await editor.focus();
     await page.keyboard.press("ControlOrMeta+A");
@@ -228,7 +228,7 @@ test("old workspace revisions export both page and stored drafts after another d
       "new root file\n",
     );
     await page.reload();
-    await page.getByRole("button", { name, exact: true }).click();
+    await reopenWorkspaceSession(page, name);
     await expect(page.locator(".archived-drafts")).toContainText(
       "修订 1 · same.txt",
     );

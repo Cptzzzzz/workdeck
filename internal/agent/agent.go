@@ -21,29 +21,28 @@ import (
 )
 
 type Agent struct {
-	historyMu       sync.Mutex
-	historyCancels  map[string]context.CancelFunc
-	goalMu          sync.Mutex
-	goalResolutions map[string]goalResolution
-	identity        Identity
-	key             ed25519.PrivateKey
-	sessions        *Sessions
-	version         string
-	stateMu         sync.Mutex
-	stateVersion    uint64
-	inventoryMu     sync.Mutex
-	controlMu       sync.Mutex
-	controllers     map[string]string
-	fileCommitOnce  sync.Once
-	fileCommitGate  chan struct{}
-	fileRateBytes   int
-	hardwareMu      sync.RWMutex
-	hardware        *protocol.NodeHardware
-	fileRatesMu     sync.Mutex
-	fileRates       map[string]*rate.Limiter
-	routeMu         sync.RWMutex
-	routePersistMu  sync.Mutex
-	tailnetHost     string
+	workspaceMutation sync.Mutex
+	noticeMu          sync.Mutex
+	historyMu         sync.Mutex
+	historyCancels    map[string]context.CancelFunc
+	goalMu            sync.Mutex
+	goalResolutions   map[string]goalResolution
+	identity          Identity
+	key               ed25519.PrivateKey
+	sessions          *Sessions
+	version           string
+	stateMu           sync.Mutex
+	stateVersion      uint64
+	inventoryMu       sync.Mutex
+	controlMu         sync.Mutex
+	controllers       map[string]string
+	fileCommitOnce    sync.Once
+	fileCommitGate    chan struct{}
+	fileRateBytes     int
+	hardwareMu        sync.RWMutex
+	hardware          *protocol.NodeHardware
+	fileRatesMu       sync.Mutex
+	fileRates         map[string]*rate.Limiter
 }
 
 func (a *Agent) commitGate() chan struct{} {
@@ -65,7 +64,6 @@ func New(dir, version string) (*Agent, error) {
 		return nil, err
 	}
 	a := &Agent{identity: identity, key: key, sessions: sessions, version: version, fileRateBytes: fileRate}
-	a.loadHubRouteHint()
 	return a, nil
 }
 func (a *Agent) dial(path, ticket string) (*protocol.Socket, error) {
@@ -74,7 +72,7 @@ func (a *Agent) dial(path, ticket string) (*protocol.Socket, error) {
 	if ticket != "" {
 		headers.Set("X-Workdeck-Ticket", ticket)
 	}
-	dialer := websocket.Dialer{HandshakeTimeout: 15 * time.Second, Proxy: nil, NetDialContext: a.dialHubTCP, NetDialTLSContext: a.dialHubTLS}
+	dialer := websocket.Dialer{HandshakeTimeout: 15 * time.Second, Proxy: nil}
 	conn, res, err := dialer.Dial(url, headers)
 	if err != nil {
 		if res != nil {
@@ -139,7 +137,7 @@ func (a *Agent) inventory(ctx context.Context, socket *protocol.Socket) error {
 	if err != nil {
 		return err
 	}
-	message := protocol.Message{Type: "inventory", RunUser: account.Username, Hostname: host, Platform: runtime.GOOS + "/" + runtime.GOARCH, Home: home, Shell: a.sessions.shell, Version: a.version, Hardware: a.hardwareSnapshot(), Sessions: sessions, Complete: snapshotErr == nil, BootID: a.sessions.bootID, Capabilities: []string{"directories", "full-inventory", "workspace-control-v1", "workspace-files-v1", "workspace-create-v1", "workspace-rename-v1", "workspace-delete-v1", "workspace-file-direct-v1", "workspace-watch-v1", "workspace-archive-v1", "workspace-pending-v1", "codex-hooks-v1", "managed-codex-v1", "codex-history-v1", "hardware-inventory-v1"}}
+	message := protocol.Message{Type: "inventory", RunUser: account.Username, Hostname: host, Platform: runtime.GOOS + "/" + runtime.GOARCH, Home: home, Shell: a.sessions.shell, Version: a.version, Hardware: a.hardwareSnapshot(), Sessions: sessions, Complete: snapshotErr == nil, BootID: a.sessions.bootID, Capabilities: []string{"terminal-purge-v1", "directories", "full-inventory", "workspace-control-v1", "workspace-files-v1", "workspace-create-v1", "workspace-rename-v1", "workspace-delete-v1", "workspace-file-direct-v1", "workspace-watch-v1", "workspace-archive-v1", "workspace-pending-v1", "codex-hooks-v1", "managed-codex-v1", "codex-history-v1", "hardware-inventory-v1"}}
 	a.stateMu.Lock()
 	defer a.stateMu.Unlock()
 	// A mutation result was sent after this snapshot began; never publish an
@@ -187,6 +185,8 @@ func (a *Agent) connected(parent context.Context) error {
 	defer fileWorkers.Close()
 	var jobs sync.WaitGroup
 	warmStarted := false
+	lastMutation := make(chan struct{})
+	close(lastMutation)
 	workspaceSlots := make(chan struct{}, 8)
 	fileSlots := make(chan struct{}, 16)
 	defer func() { cancel(); jobs.Wait() }()
@@ -199,7 +199,6 @@ func (a *Agent) connected(parent context.Context) error {
 		case "codex.notice.ack":
 			a.ackCodexNotice(msg.RequestID)
 		case "hub.transport":
-			a.updateHubRouteHint(msg.TailnetHost)
 			if msg.WarmConnections > 0 && !warmStarted {
 				warmStarted = true
 				for i := 0; i < 2; i++ {
@@ -313,10 +312,14 @@ func (a *Agent) connected(parent context.Context) error {
 				}
 				_ = socket.JSON(result)
 			}()
-		case "create", "close":
+		case "create", "close", "purge":
+			// Preserve wire order if a deletion follows a slow creation.
+			previous, finished := lastMutation, make(chan struct{})
+			lastMutation = finished
 			jobs.Add(1)
 			go func() {
 				defer jobs.Done()
+				<-previous
 				a.stateMu.Lock()
 				result := protocol.Message{Type: "result", RequestID: msg.RequestID, TerminalID: msg.TerminalID}
 				var t protocol.Session
@@ -328,7 +331,7 @@ func (a *Agent) connected(parent context.Context) error {
 						t, e = a.sessions.Create(*msg.Session)
 					}
 				} else {
-					t, e = a.sessions.Close(msg.TerminalID)
+					t, e = a.purgeTerminal(ctx, fileWorkers, msg.TerminalID)
 				}
 				if e != nil {
 					result.Error = e.Error()
@@ -342,6 +345,7 @@ func (a *Agent) connected(parent context.Context) error {
 				a.stateVersion++
 				_ = socket.JSON(result)
 				a.stateMu.Unlock()
+				close(finished)
 				_ = a.inventory(ctx, socket)
 			}()
 		}

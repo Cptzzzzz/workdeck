@@ -9,6 +9,7 @@ import {
 } from "node:fs";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
+import { expandWorkspaceFolder } from "./helpers/workspace";
 
 const root = process.env.WORKDECK_FILE_TEST_ROOT,
   nodeName = process.env.WORKDECK_TEST_NODE_NAME,
@@ -92,8 +93,8 @@ test("confirmed deletion recovers after disconnect and preserves drafts and late
       await page.getByRole("button", { name: "终端模式", exact: true }).click();
     await page.getByRole("button", { name, exact: true }).click();
     await page.getByRole("button", { name: "工作区模式" }).click();
-    await page.getByRole("button", { name: "project", exact: true }).click();
-    await page.getByRole("button", { name: "two.txt", exact: true }).click();
+    await expandWorkspaceFolder(page, "project");
+    await page.getByRole("treeitem", { name: "two.txt", exact: true }).click();
     const beforeReload = page.locator(".monaco-editor textarea.inputarea");
     await expect(beforeReload).toBeAttached();
     await beforeReload.focus();
@@ -114,15 +115,18 @@ test("confirmed deletion recovers after disconnect and preserves drafts and late
       await page.getByRole("button", { name: "终端模式", exact: true }).click();
     await page.getByRole("button", { name, exact: true }).click();
     await page.getByRole("button", { name: "工作区模式" }).click();
-    await page.getByRole("button", { name: "project", exact: true }).click();
-    await page.getByRole("button", { name: "one.txt", exact: true }).click();
+    await expandWorkspaceFolder(page, "project");
+    await page.getByRole("treeitem", { name: "one.txt", exact: true }).click();
     const editor = page.locator(".monaco-editor textarea.inputarea");
     await expect(editor).toBeAttached();
     await editor.focus();
     await page.keyboard.press("ControlOrMeta+A");
     await page.keyboard.insertText("draft text\n");
+    await expect(page.locator(".monaco-editor .view-lines")).toContainText(
+      "draft text",
+    );
     await page
-      .getByRole("button", { name: "project", exact: true })
+      .getByRole("treeitem", { name: "project", exact: true })
       .click({ button: "right" });
     await page
       .getByRole("menuitem", { name: "删除 project", exact: true })
@@ -254,8 +258,8 @@ test("confirmed deletion recovers after disconnect and preserves drafts and late
       await page.getByRole("button", { name: "终端模式", exact: true }).click();
     await page.getByRole("button", { name, exact: true }).click();
     await page.getByRole("button", { name: "工作区模式" }).click();
-    await page.getByRole("button", { name: "project", exact: true }).click();
-    await page.getByRole("button", { name: "one.txt", exact: true }).click();
+    await expandWorkspaceFolder(page, "project");
+    await page.getByRole("treeitem", { name: "one.txt", exact: true }).click();
     await expect(
       page
         .locator(".workbench-notice")
@@ -272,7 +276,8 @@ test("confirmed deletion recovers after disconnect and preserves drafts and late
     await discard.getByRole("button", { name: "确认移除草稿" }).click();
     await expect(discard).toBeHidden();
     await page.getByRole("button", { name: "刷新文件树" }).click();
-    await page.getByRole("button", { name: "one.txt", exact: true }).click();
+    await expandWorkspaceFolder(page, "project");
+    await page.getByRole("treeitem", { name: "one.txt", exact: true }).click();
     await expect(page.locator(".monaco-editor")).toContainText("new external");
     const secondDraft = page
       .locator(".workbench-intents > div")
@@ -281,7 +286,7 @@ test("confirmed deletion recovers after disconnect and preserves drafts and late
     await expect(page.locator(".monaco-editor")).toContainText("second draft");
     await page.getByRole("button", { name: "刷新文件树" }).click();
     await page
-      .getByRole("button", { name: "safe.txt", exact: true })
+      .getByRole("treeitem", { name: "safe.txt", exact: true })
       .click({ button: "right" });
     await page
       .getByRole("menuitem", { name: "删除 safe.txt", exact: true })

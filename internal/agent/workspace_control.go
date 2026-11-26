@@ -12,6 +12,10 @@ import (
 // workspaceControl handles only metadata and root transitions. File contents
 // travel over a separate connection; this path never manages terminal tasks.
 func (a *Agent) workspaceControl(ctx context.Context, pool *fileWorkerPool, msg protocol.Message) protocol.Message {
+	if msg.Type == "workspace.register" {
+		a.workspaceMutation.Lock()
+		defer a.workspaceMutation.Unlock()
+	}
 	result := protocol.Message{Type: "result", RequestID: msg.RequestID, TerminalID: msg.TerminalID}
 	fail := func(err error) protocol.Message {
 		var detail *files.Error
@@ -31,7 +35,12 @@ func (a *Agent) workspaceControl(ctx context.Context, pool *fileWorkerPool, msg 
 	if err != nil || session.ID != msg.TerminalID {
 		return fail(&files.Error{Code: "TERMINAL_NOT_FOUND", Message: "节点上没有此终端记录"})
 	}
-	worker, err := pool.forTerminal(ctx, msg.TerminalID)
+	var worker *fileWorkerClient
+	if msg.Type == "workspace.register" {
+		worker, err = pool.workerForSession(ctx, session, false)
+	} else {
+		worker, err = pool.forTerminal(ctx, msg.TerminalID)
+	}
 	if err != nil {
 		return fail(err)
 	}

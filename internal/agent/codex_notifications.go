@@ -52,6 +52,13 @@ func (a *Agent) collectCodexNotices(ctx context.Context) {
 	previous := map[string]protocol.CodexObservation{}
 	baselineDir := filepath.Join(a.sessions.dir, "codex-notification-baselines")
 	collect := func() {
+		a.noticeMu.Lock()
+		defer a.noticeMu.Unlock()
+		for id := range previous {
+			if _, err := os.Stat(codexEventPath(a.sessions.dir, id)); os.IsNotExist(err) {
+				delete(previous, id)
+			}
+		}
 		entries, _ := os.ReadDir(filepath.Join(a.sessions.dir, "codex-events"))
 		for _, entry := range entries {
 			id := strings.TrimSuffix(entry.Name(), ".json")
@@ -105,6 +112,8 @@ func (a *Agent) collectCodexNotices(ctx context.Context) {
 
 func (a *Agent) sendCodexNotices(ctx context.Context, socket *protocol.Socket) {
 	send := func() bool {
+		a.noticeMu.Lock()
+		defer a.noticeMu.Unlock()
 		entries, _ := os.ReadDir(noticeDir(a.sessions.dir))
 		n := 0
 		for _, entry := range entries {

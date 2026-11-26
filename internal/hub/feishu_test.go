@@ -65,7 +65,7 @@ func TestFeishuGoalDedupRetryAndRestart(t *testing.T) {
 			t.Fatal(e)
 		}
 	}
-	if _, e := x.h.store.db.Exec("INSERT INTO terminals("+terminalFields+") VALUES(?,?,?,?,?,?,?,?,?,NULL)", id, node, "任务", "/tmp", "running", "running", now(), now(), ""); e != nil {
+	if _, e := x.h.store.db.Exec("INSERT INTO terminals("+terminalFields+") VALUES(?,?,?,?,?,?,?,?,?,NULL)", id, node, "整理远程任务调度器", "/tmp", "running", "running", now(), now(), ""); e != nil {
 		t.Fatal(e)
 	}
 	o := &protocol.CodexObservation{Managed: true, ThreadID: "thread", TurnStartedAt: 125, Status: "goal_complete", EventID: "first", ObservedAt: time.Now().UTC().Add(time.Second).Format(time.RFC3339Nano), Goal: &protocol.CodexGoal{Status: "complete", CreatedAt: 123, UpdatedAt: 130, TokensUsed: 10}}
@@ -106,6 +106,16 @@ func TestFeishuGoalDedupRetryAndRestart(t *testing.T) {
 		if body["receive_id"] != "ou_fixture" || body["msg_type"] != "interactive" || !strings.Contains(body["content"], "任务") || !strings.Contains(body["content"], "terminal="+id) || !strings.Contains(body["content"], "北京时间") || !strings.Contains(body["content"], "打开此终端") {
 			t.Errorf("bad message: %v", body)
 		}
+		var card struct {
+			Header struct {
+				Title struct {
+					Content string `json:"content"`
+				} `json:"title"`
+			} `json:"header"`
+		}
+		if err := json.Unmarshal([]byte(body["content"]), &card); err != nil || card.Header.Title.Content != "整理远程任务调度器 · Goal 已完成" {
+			t.Errorf("card title should identify the task: %q (%v)", card.Header.Title.Content, err)
+		}
 		mu.Lock()
 		defer mu.Unlock()
 		sent++
@@ -137,6 +147,18 @@ func TestFeishuGoalDedupRetryAndRestart(t *testing.T) {
 	_ = h.store.db.QueryRow("SELECT state,message_id FROM feishu_outbox WHERE event_key=?", key).Scan(&state, &messageID)
 	if state != "sent" || messageID != "om_fixture" || sent != 2 {
 		t.Fatal(state, messageID, sent)
+	}
+}
+
+func TestFeishuTaskTitleIncludesTaskAndStatus(t *testing.T) {
+	if got := feishuTaskTitle("论文", "Goal 已完成"); got != "论文 · Goal 已完成" {
+		t.Fatal(got)
+	}
+	if got := feishuTaskTitle("整理远程任务调度器", "本轮已结束"); got != "整理远程任务调度器 · 本轮已结束" {
+		t.Fatal(got)
+	}
+	if got := feishuTaskTitle("", "Goal 已完成"); got != "Codex 任务 · Goal 已完成" {
+		t.Fatal(got)
 	}
 }
 

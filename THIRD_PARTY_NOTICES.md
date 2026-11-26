@@ -112,6 +112,7 @@ xterm.js 5.5.0 包含本项目的字宽测量与逻辑列定位补丁，见 `scr
 | micromark-util-combine-extensions | 2.0.1 | [license](third_party/licenses/micromark-util-combine-extensions--license.txt) |
 | @types/estree-jsx | 1.0.5 | [LICENSE](third_party/licenses/_types_estree-jsx--LICENSE.txt) |
 | ccount | 2.0.1 | [license](third_party/licenses/ccount--license.txt) |
+| client-zip | 2.5.1 | [LICENSE.txt](third_party/licenses/client-zip--LICENSE.txt.txt) |
 | parse-entities | 4.0.2 | [license](third_party/licenses/parse-entities--license.txt) |
 | stringify-entities | 4.0.4 | [license](third_party/licenses/stringify-entities--license.txt) |
 | unist-util-stringify-position | 4.0.0 | [license](third_party/licenses/unist-util-stringify-position--license.txt) |

@@ -36,11 +36,13 @@ func (a *Agent) watchCodexEvents(ctx context.Context, socket *protocol.Socket) {
 			first = false
 			continue
 		}
+		next := make(map[string]string, len(entries))
 		for _, entry := range entries {
 			id := strings.TrimSuffix(entry.Name(), ".json")
 			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") || !validID(id) {
 				continue
 			}
+			next[id] = seen[id]
 			b, err := os.ReadFile(codexEventPath(a.sessions.dir, id))
 			if err != nil {
 				continue
@@ -51,19 +53,19 @@ func (a *Agent) watchCodexEvents(ctx context.Context, socket *protocol.Socket) {
 			}
 			event = *a.refineManagedGoal(id, &event)
 			fingerprint := event.EventID + ":" + event.Status
+			next[id] = fingerprint
 			if fingerprint == seen[id] {
 				continue
 			}
 			if first {
-				seen[id] = fingerprint
 				continue
 			}
 			if err = socket.JSON(protocol.Message{Type: "codex.update", TerminalID: id, Codex: &event}); err != nil {
 				socket.Close()
 				return
 			}
-			seen[id] = fingerprint
 		}
+		seen = next
 		first = false
 	}
 }

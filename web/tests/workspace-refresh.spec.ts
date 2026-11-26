@@ -8,6 +8,7 @@ import {
 } from "node:fs";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
+import { reopenWorkspaceSession } from "./helpers/workspace";
 
 const root = process.env.WORKDECK_FILE_TEST_ROOT,
   nodeName = process.env.WORKDECK_TEST_NODE_NAME,
@@ -77,10 +78,9 @@ test("refresh updates clean files and protects dirty drafts", async ({
       ).trim();
     const pid = pane();
     await page.reload();
-    await page.getByRole("button", { name, exact: true }).click();
-    await page.getByRole("button", { name: "工作区模式" }).click();
+    await reopenWorkspaceSession(page, name);
     await page
-      .getByRole("button", { name: "example.txt", exact: true })
+      .getByRole("treeitem", { name: "example.txt", exact: true })
       .click();
     const editor = page.locator(".monaco-editor textarea.inputarea"),
       screen = page.locator(".monaco-editor .view-lines");
@@ -90,14 +90,14 @@ test("refresh updates clean files and protects dirty drafts", async ({
     await page.getByRole("button", { name: "刷新文件树" }).click();
     await expect(screen).toContainText("external clean");
     await expect(
-      page.getByRole("button", { name: "new.txt", exact: true }),
+      page.getByRole("treeitem", { name: "new.txt", exact: true }),
     ).toBeVisible();
     await expect(
       page.getByRole("button", { name: "example.txt 未保存" }),
     ).toHaveCount(0);
     writeFileSync(path.join(dir, "automatic.txt"), "automatic\n");
     await expect(
-      page.getByRole("button", { name: "automatic.txt", exact: true }),
+      page.getByRole("treeitem", { name: "automatic.txt", exact: true }),
     ).toBeVisible({ timeout: 15000 });
     await editor.focus();
     await page.keyboard.press("ControlOrMeta+A");
@@ -112,7 +112,7 @@ test("refresh updates clean files and protects dirty drafts", async ({
     await expect(screen).toContainText("local draft");
     expect(readFileSync(file, "utf8")).toBe("external conflict\n");
     await expect(
-      page.getByRole("button", { name: "保存", exact: true }),
+      page.getByRole("button", { name: "保存文件", exact: true }),
     ).toBeDisabled();
     await page.getByRole("button", { name: "设置", exact: true }).click();
     const settings = page.getByRole("dialog", { name: "设置" });
@@ -144,9 +144,9 @@ test("refresh updates clean files and protects dirty drafts", async ({
     await expect(screen).toContainText("local draft");
     expect(readFileSync(file, "utf8")).toBe("changed during comparison\n");
     await page.reload();
-    await page.getByRole("button", { name, exact: true }).click();
+    await reopenWorkspaceSession(page, name);
     await page
-      .getByRole("button", { name: "example.txt", exact: true })
+      .getByRole("treeitem", { name: "example.txt", exact: true })
       .click();
     await expect(
       page.getByText("已采用远端版本作为基准；请检查后手动保存。", {
@@ -170,9 +170,9 @@ test("refresh updates clean files and protects dirty drafts", async ({
       .getByRole("button", { name: "采用此远端版本作为保存基准" })
       .click();
     expect(readFileSync(file, "utf8")).toBe("changed before save\n");
-    await page.getByRole("button", { name: "保存", exact: true }).click();
+    await page.getByRole("button", { name: "保存文件", exact: true }).click();
     await expect.poll(() => readFileSync(file, "utf8")).toBe("local draft\n");
-    await page.getByRole("button", { name: "new.txt", exact: true }).click();
+    await page.getByRole("treeitem", { name: "new.txt", exact: true }).click();
     await expect(screen).toContainText("new");
     await editor.focus();
     await page.keyboard.press("ControlOrMeta+A");
@@ -185,7 +185,7 @@ test("refresh updates clean files and protects dirty drafts", async ({
     await expect(screen).toContainText("deleted draft");
     writeFileSync(path.join(dir, "new.txt"), "replacement\n");
     await page.reload();
-    await page.getByRole("button", { name, exact: true }).click();
+    await reopenWorkspaceSession(page, name);
     const drafts = page
       .locator(".workbench-intents")
       .filter({ hasText: "本地未保存草稿" });
@@ -214,7 +214,9 @@ test("refresh updates clean files and protects dirty drafts", async ({
     );
     writeFileSync(path.join(dir, "orphan.txt"), "orphan original\n");
     await page.getByRole("button", { name: "刷新文件树" }).click();
-    await page.getByRole("button", { name: "orphan.txt", exact: true }).click();
+    await page
+      .getByRole("treeitem", { name: "orphan.txt", exact: true })
+      .click();
     await expect(screen).toContainText("orphan original");
     await editor.focus();
     await page.keyboard.press("ControlOrMeta+A");
@@ -222,7 +224,7 @@ test("refresh updates clean files and protects dirty drafts", async ({
     await page.waitForTimeout(800);
     unlinkSync(path.join(dir, "orphan.txt"));
     await page.reload();
-    await page.getByRole("button", { name, exact: true }).click();
+    await reopenWorkspaceSession(page, name);
     const orphanDrafts = page
       .locator(".workbench-intents")
       .filter({ hasText: "本地未保存草稿" });

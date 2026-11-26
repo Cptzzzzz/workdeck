@@ -32,13 +32,12 @@ export type RelayCandidate = {
   handshakeMs?: number;
   attempts: number;
 };
-export type TestPath = RelayProtocol | "webrtc" | "tailnet" | "native";
+export type TestPath = RelayProtocol | "webrtc";
 export type TransportStatus = {
   discovery?: "detecting" | "settled";
   testingPath?: TestPath;
   manualTests?: Partial<Record<TestPath, PathMetrics>>;
   relayCandidates?: Partial<Record<RelayProtocol, RelayCandidate>>;
-  alternatives?: Partial<Record<"native" | "tailnet", PathMetrics>>;
   relayProtocol?: "websocket" | "http-stream";
   route: Route;
   latency?: number;
@@ -48,8 +47,6 @@ export type TransportStatus = {
   traffic: Record<Route, Traffic>;
   rtcDiagnostic?: RtcReport;
   previousRtcDiagnostic?: RtcReport;
-  tailscaleCandidate?: "possible" | "other" | "unknown";
-  alternative?: { mode: "native" | "tailnet"; metrics: PathMetrics };
 };
 export function initialTransportStatus(): TransportStatus {
   const path = (): PathMetrics => ({

@@ -63,7 +63,7 @@ export class AlternativePath {
     });
   }
 
-  async connect(mode: "native" | "tailnet"): Promise<boolean> {
+  async connect(): Promise<boolean> {
     try {
       await this.peer.setLocalDescription(await this.peer.createOffer());
       await new Promise<void>((resolve) => {
@@ -85,7 +85,7 @@ export class AlternativePath {
         !this.send({
           type: "rtc-path-offer",
           id: this.id,
-          route: mode,
+          route: "native",
           sdp: this.peer.localDescription.sdp,
         })
       )

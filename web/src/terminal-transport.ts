@@ -10,12 +10,6 @@ import {
 } from "./transport-policy";
 import { readRoutePreference } from "./transport-preferences";
 import { loadRtcReport, RtcRecorder, type RtcReport } from "./rtc-diagnostics";
-import {
-  candidateNetworkScope,
-  candidateTypeCode,
-  tailscaleCandidateHint,
-} from "./tailscale-candidate";
-import { tailnetTraceEnabled } from "./tailnet-probe";
 import { api } from "./services/api";
 import { AlternativePath } from "./alternative-path";
 import {
@@ -70,11 +64,6 @@ export class TerminalTransport {
   private traceRequested = false;
   private traceLast = 0;
   private traceLastOutcome = "";
-  private tailTraceLast = 0;
-  private tailTraceLocal: 0 | 1 | 2 | 3 = 0;
-  private tailTraceRemote: 0 | 1 | 2 | 3 = 0;
-  private tailTraceLocalType: 0 | 1 | 2 | 3 | 4 = 0;
-  private tailTraceRemoteType: 0 | 1 | 2 | 3 | 4 = 0;
   private rtcDeadline?: ReturnType<typeof setTimeout>;
   private remoteReady = false;
   private remoteCandidates: RTCIceCandidateInit[] = [];
@@ -340,11 +329,6 @@ export class TerminalTransport {
 
   private publish(change: Partial<TransportStatus> = {}) {
     if (this.closed) return;
-    if (change.alternative)
-      change.alternatives = {
-        ...this.status.alternatives,
-        [change.alternative.mode]: change.alternative.metrics,
-      };
     this.status = { ...this.status, ...change };
     this.status.latency =
       this.status[this.status.route].state === "available" &&
@@ -352,48 +336,6 @@ export class TerminalTransport {
         ? this.status[this.status.route].latency
         : undefined;
     this.report(this.status);
-    this.emitTailnetDiagnostic();
-  }
-
-  private emitTailnetDiagnostic() {
-    if (
-      this.closed ||
-      document.hidden ||
-      !this.terminalID ||
-      !tailnetTraceEnabled(this.key)
-    )
-      return;
-    const now = performance.now();
-    if (now - this.tailTraceLast < 5000) return;
-    this.tailTraceLast = now;
-    const peerStates = [
-      "new",
-      "connecting",
-      "connected",
-      "disconnected",
-      "failed",
-      "closed",
-    ];
-    const rtt = (v?: number) =>
-      typeof v === "number" && Number.isFinite(v) && v >= 0
-        ? Math.min(60000, Math.round(v))
-        : -1;
-    void api("/tailnet/diagnostic", {
-      method: "POST",
-      body: JSON.stringify({
-        terminal: this.terminalID,
-        route: this.active === "direct" ? 1 : 0,
-        peer: this.peer
-          ? Math.max(0, peerStates.indexOf(this.peer.connectionState) + 1)
-          : 0,
-        local: this.tailTraceLocal,
-        remote: this.tailTraceRemote,
-        local_type: this.tailTraceLocalType,
-        remote_type: this.tailTraceRemoteType,
-        relay_rtt_ms: rtt(this.status.relay.latency),
-        direct_rtt_ms: rtt(this.status.direct.latency),
-      }),
-    }).catch(() => {});
   }
 
   private recordProbe(route: Route, rtt: number | null) {
@@ -549,14 +491,11 @@ export class TerminalTransport {
     this.rtc?.finish(reason);
     if (this.rtcSampling) clearInterval(this.rtcSampling);
     cooldown.set(this.key, Date.now() + 120000);
-    this.tailTraceLocal = this.tailTraceRemote = 0;
-    this.tailTraceLocalType = this.tailTraceRemoteType = 0;
     this.publish({
       detail:
         this.active === "direct"
           ? "直连不稳定，正在恢复服务器中转"
           : "当前链路无响应，正在重新连接",
-      tailscaleCandidate: undefined,
       direct: {
         ...this.status.direct,
         state: "unavailable",
@@ -581,15 +520,12 @@ export class TerminalTransport {
     this.rtc?.finish(reason);
     if (this.rtcSampling) clearInterval(this.rtcSampling);
     this.peer = null;
-    this.tailTraceLocal = this.tailTraceRemote = 0;
-    this.tailTraceLocalType = this.tailTraceRemoteType = 0;
     this.channel = null;
     peer?.close();
     cooldown.set(this.key, Date.now() + 120000);
     this.publish({
       route: "relay",
       detail: "直连暂不可用，继续使用服务器中转",
-      tailscaleCandidate: undefined,
       direct: {
         ...this.status.direct,
         state: "unavailable",
@@ -1109,13 +1045,6 @@ export class TerminalTransport {
       return false;
     const local = stats.get(selected.localCandidateId);
     const remote = stats.get(selected.remoteCandidateId);
-    this.tailTraceLocal = candidateNetworkScope(local?.address);
-    this.tailTraceRemote = candidateNetworkScope(remote?.address);
-    this.tailTraceLocalType = candidateTypeCode(local?.candidateType);
-    this.tailTraceRemoteType = candidateTypeCode(remote?.candidateType);
-    const hint = tailscaleCandidateHint(local?.address, remote?.address);
-    if (this.status.tailscaleCandidate !== hint)
-      this.publish({ tailscaleCandidate: hint });
     const types = ["host", "srflx", "prflx"];
     return (
       types.includes(local?.candidateType) &&
@@ -1175,16 +1104,6 @@ export class TerminalTransport {
         ds = summarize(direct);
       const detail = `${preference === "prefer-direct" ? "优先直连" : "自动比较"}：中转 ${rs ? Math.round(rs.median) + " ms" : "不稳定"}，直连 ${ds ? Math.round(ds.median) + " ms" : "不稳定"}；综合延迟、抖动与探测成功率选择`;
       this.publish({ route: this.active, latency: summary?.median, detail });
-      if (
-        this.pathsAvailable &&
-        !this.alternative &&
-        Date.now() >= this.nextAlternative
-      ) {
-        this.nextAlternative = Date.now() + 300000;
-        void this.tryAlternative(
-          this.tailTraceRemote === 2 ? "native" : "tailnet",
-        );
-      }
       if (target !== this.active && Date.now() - this.lastSwitch > 30000) {
         this.switchRoute(target);
       }
@@ -1231,17 +1150,10 @@ export class TerminalTransport {
       return;
     this.nextAlternative = Date.now() + 300000;
     this.samples.direct = [];
-    void (async () => {
-      if (
-        !(await this.tryAlternative("native")) &&
-        !this.closed &&
-        !this.settled
-      )
-        await this.tryAlternative("tailnet");
-    })();
+    void this.tryAlternative();
   }
 
-  private async tryAlternative(mode: "native" | "tailnet"): Promise<boolean> {
+  private async tryAlternative(): Promise<boolean> {
     if (this.closed || this.settled || this.alternative || document.hidden)
       return false;
     const path = new AlternativePath(this.iceURLs, (frame) =>
@@ -1249,27 +1161,21 @@ export class TerminalTransport {
     );
     this.alternative = path;
     this.publish({
-      alternative: {
-        mode,
-        metrics: { state: "measuring", samples: 0, failures: 0 },
-      },
+      direct: { state: "measuring", samples: 0, failures: 0 },
     });
     let promoted = false;
     try {
-      if (!(await path.connect(mode)) || this.closed || document.hidden) {
+      if (!(await path.connect()) || this.closed || document.hidden) {
         if (!this.closed && !this.settled)
           this.publish({
-            alternative: {
-              mode,
-              metrics: { state: "unavailable", samples: 0, failures: 0 },
-            },
+            direct: { state: "unavailable", samples: 0, failures: 0 },
           });
         return false;
       }
       const alternate = await path.measure();
       if (this.settled || this.closed) return false;
       this.publish({
-        alternative: { mode, metrics: describeSamples(alternate, Date.now()) },
+        direct: describeSamples(alternate, Date.now()),
       });
       if (this.closed || this.settled || document.hidden || this.pending)
         return false;
@@ -1345,17 +1251,8 @@ export class TerminalTransport {
       this.channel = null;
       peer?.close();
     }
-    const alternatives = { ...this.status.alternatives };
-    for (const key of ["native", "tailnet"] as const)
-      if (alternatives[key]?.state === "measuring")
-        alternatives[key] = {
-          ...alternatives[key]!,
-          state: "paused",
-          reason: "当前链路已稳定，自动探测已暂停",
-        };
     this.publish({
       discovery: "settled",
-      alternatives,
       direct:
         this.active === "relay" &&
         ["pending", "measuring"].includes(this.status.direct.state)
@@ -1415,10 +1312,7 @@ export class TerminalTransport {
         );
         this.alternative = candidate;
         try {
-          if (
-            await candidate.connect(path === "tailnet" ? "tailnet" : "native")
-          )
-            samples = await candidate.measure();
+          if (await candidate.connect()) samples = await candidate.measure();
         } finally {
           candidate.close();
           if (this.alternative === candidate) this.alternative = undefined;

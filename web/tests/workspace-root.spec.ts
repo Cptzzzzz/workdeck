@@ -99,7 +99,7 @@ test("root selection protects drafts and reconciles a lost acknowledgement witho
     await page.reload();
     await page.getByRole("button", { name, exact: true }).click();
     await page.getByRole("button", { name: "工作区模式" }).click();
-    await page.getByRole("button", { name: "same.txt", exact: true }).click();
+    await page.getByRole("treeitem", { name: "same.txt", exact: true }).click();
     const input = page.locator(".monaco-editor textarea.inputarea");
     await input.focus();
     await page.keyboard.press("ControlOrMeta+A");
@@ -117,12 +117,12 @@ test("root selection protects drafts and reconciles a lost acknowledgement witho
     expect(rootRequests).toBe(0);
     expect(readFileSync(path.join(dir, "same.txt"), "utf8")).toBe("old root\n");
     await dialog.getByRole("button", { name: "取消" }).click();
-    await page.getByRole("button", { name: "保存", exact: true }).click();
+    await page.getByRole("button", { name: "保存文件", exact: true }).click();
     await expect
       .poll(() => readFileSync(path.join(dir, "same.txt"), "utf8"))
       .toBe("local draft\n");
     await expect(
-      page.getByRole("button", { name: "保存", exact: true }),
+      page.getByRole("button", { name: "保存文件", exact: true }),
     ).toBeEnabled();
     await page.route("**/__root-harness.js", (r) =>
       r.fulfill({ path: bundle, contentType: "text/javascript" }),

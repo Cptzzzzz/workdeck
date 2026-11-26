@@ -162,7 +162,7 @@ Docker 的自动重启策略与普通用户的 lingering 使服务开机自动�
 
 ### 临时迁移浏览器域名
 
-更换 Hub 的 HTTPS 域名时，同一浏览器的登录 Cookie 和工作区草稿分别属于原域名，普通重定向不会把它们带到新域名。确认新旧入口都受同一位管理员控制并且都启用 HTTPS 后，可以在迁移期间将 `WORKDECK_LEGACY_ORIGIN` 设置为原站点的完整来源（例如 `https://old.example.com`），将 `WORKDECK_PUBLIC_URL` 设置为新站点的完整来源。使用 Tailscale 浏览器探测时，探测服务的 `--origin` 配置新来源，迁移期间可用 `--legacy-origin` 同时允许原来源。
+更换 Hub 的 HTTPS 域名时，同一浏览器的登录 Cookie 和工作区草稿分别属于原域名，普通重定向不会把它们带到新域名。确认新旧入口都受同一位管理员控制并且都启用 HTTPS 后，可以在迁移期间将 `WORKDECK_LEGACY_ORIGIN` 设置为原站点的完整来源（例如 `https://old.example.com`），将 `WORKDECK_PUBLIC_URL` 设置为新站点的完整来源。
 
 反向代理应继续通过原域名提供 `/migration/frame`、`/migration/bridge.js`、`/api/migration/config` 和 `/api/migration/issue`，保留原始 `Host`、`Origin` 和 Cookie；新域名提供完整 Workdeck 服务。旧节点仍使用原域名时，还需为 `/api/agent/*` 保持 WebSocket 转发，直到逐一更新节点的 Hub 地址。不要将签名请求改为 HTTP 跳转。如果迁移期间还允许用户操作旧页面，代理可仅对 `Origin` 精确等于旧来源的普通浏览器请求（包括 WebSocket）改写为新来源；上述迁移接口必须保留旧来源，其他来源不得改写，否则会削弱跨站请求防护。
 

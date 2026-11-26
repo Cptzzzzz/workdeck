@@ -1,4 +1,5 @@
 import { selectThemedOption } from "./helpers";
+import { expandWorkspaceFolder } from "./helpers/workspace";
 import { test, expect } from "@playwright/test";
 import {
   readFileSync,
@@ -124,11 +125,11 @@ test("create files and folders without overwriting and recover a lost confirmati
     let dialog = await create("文件夹", "project");
     await expect(dialog).toBeHidden();
     expect(existsSync(path.join(dir, "project"))).toBe(true);
-    await page.getByRole("button", { name: "project", exact: true }).click();
+    await expandWorkspaceFolder(page, "project");
     dialog = await create("文件", "notes.txt");
     await expect(dialog).toBeHidden();
     await expect(
-      page.getByRole("button", { name: "notes.txt", exact: true }),
+      page.getByRole("treeitem", { name: "notes.txt", exact: true }),
     ).toBeVisible();
     writeFileSync(path.join(dir, "project", "notes.txt"), "existing content");
     dialog = await create("文件", "notes.txt");
@@ -145,7 +146,9 @@ test("create files and folders without overwriting and recover a lost confirmati
     expect(existsSync(path.join(dir, "project", "lost-confirmation"))).toBe(
       true,
     );
-    await expect(page.locator(".workbench-route")).toContainText("中转连接");
+    await expect(page.locator(".file-network summary")).toContainText(
+      "WebSocket 中转",
+    );
     await dialog.getByRole("button", { name: "创建", exact: true }).click();
     await expect(dialog.getByRole("alert")).toContainText("已有待确认");
     expect(existsSync(path.join(dir, "lost-confirmation"))).toBe(false);

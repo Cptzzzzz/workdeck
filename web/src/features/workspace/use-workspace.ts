@@ -38,7 +38,8 @@ import type {
   ArchivedOperation,
 } from "../../services/files/types";
 import type { TerminalRecord } from "../../types";
-import { downloadFile } from "../../services/files/download";
+import { formatBytes } from "../../network-metrics";
+import { downloadArchive, downloadFile } from "../../services/files/download";
 import { previewKind } from "./preview-utils";
 import { matchesArchivedIntent } from "../../services/files/archive";
 import {
@@ -60,7 +61,6 @@ export type Document = {
   newline: "lf" | "crlf";
   token: string | null;
   pending?: SaveTransaction;
-  pendingState?: string;
   saving: boolean;
   conflict: boolean;
   warning: string;
@@ -172,6 +172,21 @@ export function useWorkspace(
   const [revision, render] = useReducer((n: number) => n + 1, 0);
   const update = useCallback(() => render(), []);
 
+  useEffect(() => {
+    const erase = (event: Event) => {
+      const id = (event as CustomEvent<string>).detail;
+      for (const [key,doc] of docs.current) if(doc.identity.workspaceID===id) {
+        clearTimeout(timers.current.get(key));
+        timers.current.delete(key);
+        docs.current.delete(key);
+      }
+      for (const [key,preview] of previews.current) if (preview.identity.workspaceID===id) previews.current.delete(key);
+      selections.current.delete(id);
+      update();
+    };
+    window.addEventListener("workdeck:workspace-erased",erase);
+    return ()=>window.removeEventListener("workdeck:workspace-erased",erase);
+  },[update]);
   const persist = useCallback(
     (doc: Document): Promise<void> => {
       const id = documentKey(doc.identity);
@@ -352,6 +367,7 @@ export function useWorkspace(
       setSelected(null);
       setSelectedDirectory(".");
       setIntents([]);
+      setDownloadMessage("");
       setDeletedDrafts([]);
       setRecoverableDrafts([]);
       setError("");
@@ -478,7 +494,7 @@ export function useWorkspace(
             clientRef.current === connected
           ) {
             setError(
-              `无法读取工作区目录：${e.message}。仍可核对节点待处理写入。`,
+              `无法读取工作区目录：${e.message}。文件草稿仍保留在此浏览器中。`,
             );
           } else throw e;
         }
@@ -493,6 +509,7 @@ export function useWorkspace(
     void run();
     return () => {
       stopped = true;
+      transferAbort.current?.abort();
       abort.abort();
       if (retry) clearTimeout(retry);
       if (clientRef.current === client) clientRef.current = null;
@@ -1692,132 +1709,6 @@ export function useWorkspace(
     },
     [account, persist, update],
   );
-  const checkPendingSave = useCallback(
-    async (doc: Document, cancel = false) => {
-      const client = clientRef.current,
-        transaction = doc.pending,
-        gen = generation.current;
-      if (
-        !client ||
-        !transaction ||
-        doc.saving ||
-        renameLock.current ||
-        client.workspace.id !== doc.identity.workspaceID ||
-        client.workspace.root_revision !== doc.identity.rootRevision ||
-        doc.identity.account !== account
-      ) {
-        doc.message = "待确认保存或文件连接不可用";
-        update();
-        return;
-      }
-      doc.saving = true;
-      doc.pendingState = undefined;
-      update();
-      try {
-        let operation = await client.operationStatus(transaction.opID);
-        if (
-          gen !== generation.current ||
-          clientRef.current !== client ||
-          doc.pending !== transaction
-        )
-          throw new Error("工作区已切换，请重新核对保存状态");
-        if (operation.offset > transaction.content.length)
-          throw new Error("节点返回的保存偏移无效，请重新核对");
-        if (cancel && ["receiving", "ready"].includes(operation.state))
-          operation = await client.abortSave(transaction);
-        if (
-          gen !== generation.current ||
-          clientRef.current !== client ||
-          doc.pending !== transaction
-        )
-          throw new Error("工作区已切换，请重新核对保存状态");
-        if (operation.offset > transaction.content.length)
-          throw new Error("节点返回的保存偏移无效，请重新核对");
-        if (operation.state === "receiving" || operation.state === "ready") {
-          doc.pendingState = operation.state;
-          doc.message = `保存尚未提交，节点已确认 ${operation.offset} / ${transaction.content.length} 字节。${doc.conflict || doc.deleted || doc.unavailable ? "请取消未完成保存后处理草稿。" : "可继续原保存或取消未完成保存。"}`;
-        } else if (
-          operation.state === "committed" ||
-          operation.state === "aborted" ||
-          operation.state === "conflict"
-        ) {
-          if (operation.state === "committed" && !operation.version)
-            throw new Error("节点未返回已提交文件的版本，请稍后重新核对");
-          let matches = false,
-            missing = false;
-          if (operation.state === "committed" && !transaction.spec.create) {
-            try {
-              const current = await client.stat(doc.path);
-              matches =
-                current.kind === "file" &&
-                current.version === operation.version;
-            } catch (e) {
-              if (e instanceof FileServiceError && e.code === "NOT_FOUND")
-                missing = true;
-            }
-            if (
-              gen !== generation.current ||
-              clientRef.current !== client ||
-              doc.pending !== transaction
-            )
-              throw new Error("工作区已切换，请重新核对保存状态");
-          }
-          const before = {
-            base: doc.base,
-            version: doc.version,
-            conflict: doc.conflict,
-            unavailable: doc.unavailable,
-            message: doc.message,
-            manualSaveRequired: doc.manualSaveRequired,
-          };
-          if (operation.state === "committed" && !transaction.spec.create) {
-            doc.base = new TextDecoder().decode(transaction.content);
-            doc.version = operation.version!;
-            doc.manualSaveRequired = false;
-            doc.conflict = !matches || !!doc.deleted;
-            if (matches && !doc.deleted) doc.unavailable = false;
-            else if (missing) doc.unavailable = true;
-            doc.message =
-              matches && !doc.deleted
-                ? "已确认保存；之后的编辑仍保留。"
-                : "已确认先前保存，但当前文件已变化或不可访问，请先处理草稿。";
-          } else if (operation.state === "committed") {
-            doc.message = `已确认另存到 ${transaction.spec.path}；原草稿仍保留。`;
-          } else if (operation.state === "conflict") {
-            doc.conflict = true;
-            doc.message =
-              operation.error?.message || "保存未提交，远端文件发生冲突。";
-          } else {
-            doc.message = "未完成的保存已取消，本地草稿仍保留。";
-          }
-          doc.pending = undefined;
-          try {
-            await persist(doc);
-          } catch (e) {
-            doc.pending = transaction;
-            Object.assign(doc, before);
-            throw e;
-          }
-          if (!doc.unavailable && !doc.deleted && doc.text === doc.base)
-            setRecoverableDrafts((old) =>
-              old.filter((d) => documentKey(d) !== documentKey(doc.identity)),
-            );
-        } else {
-          doc.message =
-            "节点暂不能确认保存结果，请稍后再次核对；本地草稿已保留。";
-        }
-      } catch (e) {
-        doc.message =
-          e instanceof FileServiceError && e.code === "OPERATION_NOT_FOUND"
-            ? "节点没有可查询的原保存记录，无法确定结果；请导出草稿并人工核对。"
-            : (e as Error).message;
-      } finally {
-        doc.saving = false;
-        update();
-      }
-    },
-    [account, persist, update],
-  );
   const save = useCallback(
     async (doc: Document) => {
       const client = clientRef.current;
@@ -1838,6 +1729,7 @@ export function useWorkspace(
       update();
       try {
         let transaction = doc.pending;
+        const recoveringPending = !!transaction;
         if (!transaction) {
           const text = doc.text;
           let encoded = new TextEncoder().encode(text);
@@ -1857,12 +1749,30 @@ export function useWorkspace(
         }
         await persist(doc); // persist operation ID and its exact snapshot before sending
         const result = await client.save(transaction);
-        if (!result.version) throw new Error("节点未返回文件版本");
+        if (!result.version) throw new Error("保存服务未返回文件版本");
+        let recoveredConflict = false,
+          recoveredUnavailable = false;
+        if (recoveringPending) {
+          try {
+            const current = await client.stat(doc.path);
+            recoveredConflict = current.version !== result.version;
+          } catch (error) {
+            if (error instanceof FileServiceError && error.code === "NOT_FOUND")
+              recoveredUnavailable = true;
+            else throw error;
+          }
+        }
         let savedText = new TextDecoder().decode(transaction.content); // TextDecoder removes an optional UTF-8 BOM
         doc.base = savedText;
         doc.version = result.version;
         doc.pending = undefined;
-        doc.conflict = false;
+        doc.conflict = recoveredConflict;
+        doc.unavailable = recoveredUnavailable;
+        doc.message = recoveredConflict
+          ? "保存完成后文件又发生变化；本地草稿仍保留，请比较远端版本。"
+          : recoveredUnavailable
+            ? "上次保存已完成，但文件当前不可访问；本地草稿仍保留。"
+            : "";
         doc.manualSaveRequired = false;
         await persist(doc);
         if (doc.text === doc.base)
@@ -1876,7 +1786,10 @@ export function useWorkspace(
           doc.pending = undefined;
           doc.conflict = true;
         }
-        doc.message = (e as Error).message;
+        doc.message =
+          e instanceof UncertainSaveError
+            ? "连接中断，草稿已保留；连接恢复后会自动继续保存。"
+            : (e as Error).message;
         await persist(doc).catch(() => {});
       } finally {
         doc.saving = false;
@@ -1885,6 +1798,45 @@ export function useWorkspace(
     },
     [persist, refresh, update],
   );
+  const pendingRecovery = useRef<{
+    client: FileClient | null;
+    attempted: Set<string>;
+  }>({ client: null, attempted: new Set() });
+  useEffect(() => {
+    const client = clientRef.current;
+    if (
+      !enabled ||
+      !workspace ||
+      !client ||
+      (connection !== "中转连接" && connection !== "WebRTC 直连")
+    )
+      return;
+    if (pendingRecovery.current.client !== client) {
+      pendingRecovery.current = { client, attempted: new Set() };
+    }
+    for (const doc of docs.current.values()) {
+      if (
+        !doc.pending ||
+        doc.saving ||
+        doc.identity.account !== account ||
+        doc.identity.nodeID !== terminal?.node_id ||
+        doc.identity.workspaceID !== workspace.id ||
+        doc.identity.rootRevision !== workspace.root_revision ||
+        pendingRecovery.current.attempted.has(doc.pending.opID)
+      )
+        continue;
+      pendingRecovery.current.attempted.add(doc.pending.opID);
+      void save(doc);
+    }
+  }, [
+    account,
+    connection,
+    enabled,
+    revision,
+    save,
+    terminal?.node_id,
+    workspace,
+  ]);
   const autoTimers = useRef(
     new Map<string, { sequence: number; timer: number }>(),
   );
@@ -1901,7 +1853,6 @@ export function useWorkspace(
           doc.identity.rootRevision !== workspace.root_revision ||
           doc.text === doc.base ||
           doc.saving ||
-          doc.pending ||
           doc.conflict ||
           doc.deleted ||
           doc.warning ||
@@ -1977,7 +1928,6 @@ export function useWorkspace(
         throw new Error("文件状态已改变或操作尚未完成");
       if (action === "save") {
         if (
-          doc.pending ||
           doc.conflict ||
           doc.deleted ||
           doc.unavailable ||
@@ -1985,7 +1935,7 @@ export function useWorkspace(
           doc.persistenceError ||
           !clientRef.current
         )
-          throw new Error("请先处理冲突、待确认保存或草稿存储错误");
+          throw new Error("请先处理文件冲突或草稿存储错误");
         await save(doc);
         if (
           docs.current.get(id) !== doc ||
@@ -2008,7 +1958,9 @@ export function useWorkspace(
       )
         throw new Error("文件仍有未处理的草稿，请选择处理方式");
       if (action === "discard" && doc.pending)
-        throw new Error("保存结果待确认，请先核对或保留草稿");
+        throw new Error(
+          "上次保存仍在恢复，不能安全放弃内容；请等待恢复，或保留草稿后关闭。",
+        );
       doc.closing = true;
       const sequence = doc.sequence;
       const timer = timers.current.get(id);
@@ -2955,8 +2907,9 @@ export function useWorkspace(
       parent: string,
       expectedWorkspace: string,
       expectedRevision: number,
-      existing?: CreateIntent,
-      signal?: AbortSignal,
+      existing: CreateIntent | undefined,
+      signal: AbortSignal,
+      report: (message: string) => void,
     ) => {
       if (renameLock.current) throw new Error("重命名期间不能开始上传");
       const client = clientRef.current,
@@ -3000,12 +2953,13 @@ export function useWorkspace(
           sourceName: existing.sourceName || file.name,
         };
       } else {
-        setTransfer("正在校验本地文件");
+        report("正在校验本地文件");
         tx = await client.prepareUpload(
           childPath(parent, file.name),
           file,
           signal,
-          (done, total) => setTransfer(`正在校验 ${done} / ${total} 字节`),
+          (done, total) =>
+            report(`正在校验 ${formatBytes(done)} / ${formatBytes(total)}`),
         );
         if (gen !== generation.current || clientRef.current !== client)
           throw new Error("工作区已切换，请重新选择文件");
@@ -3042,14 +2996,13 @@ export function useWorkspace(
             beginSent = true;
           },
           onHash: (done, total) =>
-            setTransfer(`正在校验 ${done} / ${total} 字节`),
+            report(`正在校验 ${formatBytes(done)} / ${formatBytes(total)}`),
           onProgress: (done, total) =>
-            setTransfer(`正在上传 ${done} / ${total} 字节`),
+            report(`正在上传 ${formatBytes(done)} / ${formatBytes(total)}`),
         });
         if (result.state !== "committed") throw new Error("上传结果尚未确认");
         await removeCreateIntent(tx.opID);
         setIntents((old) => old.filter((item) => item.opID !== tx.opID));
-        if (clientRef.current === client) await refresh();
       } catch (e) {
         if ((e as Error).name === "AbortError") {
           if (!existing && !beginSent) {
@@ -3102,14 +3055,13 @@ export function useWorkspace(
         throw e;
       } finally {
         activeIntents.current.delete(tx.opID);
-        setTransfer("");
       }
     },
-    [account, workspace, terminal?.id, terminal?.node_id, refresh],
+    [account, workspace, terminal?.id, terminal?.node_id],
   );
-  const uploadFile = useCallback(
+  const uploadFiles = useCallback(
     async (
-      file: File,
+      files: File[],
       parent: string,
       expectedWorkspace: string,
       expectedRevision: number,
@@ -3119,21 +3071,63 @@ export function useWorkspace(
       if (transferAbort.current) throw new Error("已有文件传输正在进行");
       const controller = new AbortController();
       transferAbort.current = controller;
+      const client = clientRef.current;
+      if (
+        !client ||
+        client.workspace.id !== expectedWorkspace ||
+        client.workspace.root_revision !== expectedRevision
+      ) {
+        transferAbort.current = null;
+        throw new Error("工作区已改变，请重新选择文件");
+      }
+      const failures: string[] = [];
+      let completed = 0;
+      setDownloadMessage("");
       try {
-        await runUploadFile(
-          file,
-          parent,
-          expectedWorkspace,
-          expectedRevision,
-          existing,
-          controller.signal,
-        );
+        for (const [index, file] of files.entries()) {
+          if (controller.signal.aborted || clientRef.current !== client) break;
+          const report = (message: string) => {
+            if (clientRef.current === client)
+              setTransfer(
+                `${index + 1}/${files.length} · ${file.name} · ${message}`,
+              );
+          };
+          report("准备上传");
+          try {
+            await runUploadFile(
+              file,
+              parent,
+              expectedWorkspace,
+              expectedRevision,
+              existing,
+              controller.signal,
+              report,
+            );
+            completed++;
+          } catch (error) {
+            if ((error as Error).name === "AbortError") break;
+            if (files.length === 1) throw error;
+            failures.push(`${file.name}：${(error as Error).message}`);
+          }
+        }
       } finally {
-        if (transferAbort.current === controller) transferAbort.current = null;
-        setTransfer("");
+        try {
+          if (clientRef.current === client) {
+            if (files.length > 1) {
+              const summary = `${controller.signal.aborted ? "已取消" : "上传结束"} · 成功 ${completed}/${files.length}`;
+              setDownloadMessage([summary, ...failures].join("\n"));
+            }
+            if (completed) await refresh();
+          }
+        } finally {
+          if (transferAbort.current === controller) {
+            transferAbort.current = null;
+            setTransfer("");
+          }
+        }
       }
     },
-    [runUploadFile],
+    [runUploadFile, refresh],
   );
   const checkUploadIntent = useCallback(
     async (intent: CreateIntent, cancel = false) => {
@@ -3513,15 +3507,14 @@ export function useWorkspace(
     transfer,
     downloadMessage,
     clearDownloadMessage: () => setDownloadMessage(""),
-    clearTransfer: () => setTransfer(""),
-    uploadFile,
+    uploadFiles,
     checkUploadIntent,
     cancelTransfer: () => {
       transferAbort.current?.abort();
       setTransfer("正在取消，请等待当前数据块确认");
     },
     download: (
-      path: string,
+      path: string | string[],
       confirmRelayDownload?: (
         size: number,
         signal?: AbortSignal,
@@ -3537,20 +3530,38 @@ export function useWorkspace(
       transferAbort.current = controller;
       setDownloadMessage("");
       setTransfer("正在准备下载");
-      return downloadFile(
-        client,
-        path,
-        controller.signal,
-        (done, total) => setTransfer(`正在下载 ${done} / ${total} 字节`),
-        () =>
-          setDownloadMessage(
-            "大文件下载已交给浏览器，通过服务器中转；请在浏览器下载列表查看进度或取消。",
-          ),
-        async (size, signal) =>
-          !!confirmRelayDownload &&
-          (await confirmRelayDownload(size, signal)) &&
-          clientRef.current === client,
-      ).finally(() => {
+      const task = Array.isArray(path)
+        ? downloadArchive(
+            client,
+            path,
+            controller.signal,
+            (index, name, done, total) =>
+              setTransfer(
+                `下载 ${index}/${path.length} · ${name} · ${formatBytes(done)} / ${formatBytes(total)}`,
+              ),
+          )
+        : downloadFile(
+            client,
+            path,
+            controller.signal,
+            (done, total) => setTransfer(`正在下载 ${done} / ${total} 字节`),
+            () =>
+              setDownloadMessage(
+                "大文件下载已交给浏览器，通过服务器中转；请在浏览器下载列表查看进度或取消。",
+              ),
+            async (size, signal) =>
+              !!confirmRelayDownload &&
+              (await confirmRelayDownload(size, signal)) &&
+              clientRef.current === client,
+          );
+      return task.then(() => {
+        if (Array.isArray(path) && clientRef.current === client)
+          setDownloadMessage(`ZIP 已生成，共 ${path.length} 个文件`);
+      }).catch((error: Error) => {
+        if (!Array.isArray(path)) throw error;
+        if (clientRef.current === client)
+          setDownloadMessage(error.name === "AbortError" ? "已取消批量下载" : `批量下载失败：${error.message}`);
+      }).finally(() => {
         if (transferAbort.current === controller) transferAbort.current = null;
         setTransfer("");
       });
@@ -3590,7 +3601,6 @@ export function useWorkspace(
     readConflict,
     acceptConflictBase,
     save,
-    checkPendingSave,
     closeDocument,
     closePreview,
     retry,

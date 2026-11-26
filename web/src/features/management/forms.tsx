@@ -133,9 +133,8 @@ export function TerminateForm({
         setBusy(true);
         setError("");
         try {
-          onSubmitted(
-            await api<Term>("/terminals/" + terminal.id, { method: "DELETE" }),
-          );
+          await api("/terminals/" + terminal.id, { method: "DELETE" });
+          onSubmitted(terminal);
         } catch (error) {
           setError((error as Error).message);
           setBusy(false);
@@ -147,7 +146,7 @@ export function TerminateForm({
       </div>
       <h2>终止终端</h2>
       <p className="modal-description">
-        终端「{terminal.name}」及其后台任务将被结束。
+        将永久删除「{terminal.name}」、结束后台任务，并清除这个工作区的未保存草稿。项目文件和 Codex 对话历史会保留。
       </p>
       <div className="termination-summary">
         <TerminalSquare size={18} />
@@ -248,6 +247,7 @@ export function CreateTerminal({
         setError("");
         try {
           const t = await api<Term>("/terminals", {
+            signal: AbortSignal.timeout(60000),
             method: "POST",
             body: JSON.stringify({
               node_id: node,

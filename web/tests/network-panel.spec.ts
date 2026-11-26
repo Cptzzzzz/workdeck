@@ -16,12 +16,9 @@ test("shows every transport, truthful unmeasured states, current route and polic
   await expect(
     panel.getByLabel("WebRTC 直连指标", { exact: true }),
   ).toContainText("不可用");
-  await expect(
-    panel.getByLabel("Tailnet 候选指标", { exact: true }),
-  ).toContainText("未配置");
   await expect(panel.locator(".network-path-card.selected")).toHaveCount(1);
   await expect(panel.getByRole("button", { name: /测试.*延迟/ })).toHaveCount(
-    4,
+    3,
   );
   await ws.getByRole("button", { name: "测试WebSocket 中转延迟" }).click();
   await expect(ws.locator(".network-latency strong")).toHaveText("12 ms");
@@ -46,12 +43,6 @@ test("shows every transport, truthful unmeasured states, current route and polic
   await expect(
     panel.getByLabel("HTTP 流式中转指标", { exact: true }),
   ).toContainText("备用就绪");
-  await expect(
-    panel.getByLabel("其他接口候选指标", { exact: true }),
-  ).toContainText("不可用");
-  await expect(
-    panel.getByLabel("Tailnet 候选指标", { exact: true }),
-  ).toContainText("11 ms");
   await expect(panel.locator(".network-path-card.selected")).toHaveCount(1);
   await page.keyboard.press("Escape");
   await expect(page.locator(".terminal-network")).not.toHaveAttribute(

@@ -13,7 +13,8 @@ import {
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerURL;
 const MAX_PDF = 100 * 1024 * 1024,
-  MAX_RANGE = 2 * 1024 * 1024;
+  MAX_RANGE = 2 * 1024 * 1024,
+  MAX_CANVAS_PIXELS = 32 * 1024 * 1024;
 class FileRange extends pdfjs.PDFDataRangeTransport {
   private closed = false;
   private pending = 0;
@@ -78,9 +79,12 @@ export function PDFPreview({
     [zoom, setZoom] = useState(1),
     [error, setError] = useState(""),
     [viewError, setViewError] = useState(""),
-    [width, setWidth] = useState(600);
+    [width, setWidth] = useState(600),
+    [pageAspect, setPageAspect] = useState(0.707),
+    [visiblePages, setVisiblePages] = useState<Set<number>>(() => new Set([1]));
   const viewport = useRef<HTMLDivElement>(null),
-    canvas = useRef<HTMLCanvasElement>(null);
+    pageElements = useRef(new Map<number, HTMLDivElement>()),
+    pageObserver = useRef<IntersectionObserver | null>(null);
   const view = useRef<PDFViewState>({
     page: 1,
     zoom: 1,
@@ -116,6 +120,7 @@ export function PDFPreview({
     setPDF(null);
     setPage(1);
     setZoom(1);
+    setVisiblePages(new Set([1]));
     setError("");
     viewReady.current = false;
     scrollRestored.current = false;
@@ -182,6 +187,9 @@ export function PDFPreview({
         });
         const loaded = await task.promise;
         if (!canceled) {
+          const firstPage = await loaded.getPage(1);
+          const firstViewport = firstPage.getViewport({ scale: 1 });
+          setPageAspect(firstViewport.width / firstViewport.height);
           view.current.page = Math.min(view.current.page, loaded.numPages);
           setPage(view.current.page);
           setPDF(loaded);
@@ -212,48 +220,75 @@ export function PDFPreview({
     return () => observer.disconnect();
   }, []);
   useEffect(() => {
-    let canceled = false,
-      render: pdfjs.RenderTask | undefined;
-    if (!pdf || !canvas.current) return;
-    void (async () => {
-      try {
-        const item = await pdf.getPage(page);
-        if (canceled) return;
-        const base = item.getViewport({ scale: 1 });
-        const fit = Math.max(0.1, Math.min(2, (width - 40) / base.width));
-        let scale = fit * zoom;
-        if (base.width * base.height * scale * scale > 16 * 1024 * 1024)
-          scale = Math.sqrt((16 * 1024 * 1024) / (base.width * base.height));
-        const renderView = item.getViewport({ scale }),
-          target = canvas.current;
-        if (!target) return;
-        target.width = Math.ceil(renderView.width);
-        target.height = Math.ceil(renderView.height);
-        const context = target.getContext("2d");
-        if (!context) throw new Error("浏览器无法渲染 PDF");
-        render = item.render({ canvasContext: context, viewport: renderView });
-        await render.promise;
-        if (!canceled && !scrollRestored.current && viewport.current) {
-          viewport.current.scrollTop = view.current.scrollTop;
-          viewport.current.scrollLeft = view.current.scrollLeft;
-          scrollRestored.current = true;
-          viewReady.current = true;
-          persistView();
-        }
-      } catch (e) {
-        if (!canceled && (e as Error).name !== "RenderingCancelledException")
-          setError((e as Error).message || "PDF 页面渲染失败");
-      }
-    })();
+    if (!pdf || !viewport.current) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        setVisiblePages((old) => {
+          const next = new Set(old);
+          for (const entry of entries) {
+            const number = Number(
+              (entry.target as HTMLElement).dataset.pdfPage,
+            );
+            if (!Number.isInteger(number)) continue;
+            if (entry.isIntersecting) next.add(number);
+            else next.delete(number);
+          }
+          return next;
+        });
+      },
+      { root: viewport.current, rootMargin: "120% 0px" },
+    );
+    pageObserver.current = observer;
+    for (const element of pageElements.current.values())
+      observer.observe(element);
     return () => {
-      canceled = true;
-      render?.cancel();
+      pageObserver.current = null;
+      observer.disconnect();
     };
-  }, [pdf, page, zoom, width]);
+  }, [pdf]);
+  useEffect(() => {
+    if (!pdf || !pageAspect || !viewport.current || scrollRestored.current)
+      return;
+    const frame = requestAnimationFrame(() => {
+      const element = viewport.current;
+      if (!element) return;
+      const savedPage = pageElements.current.get(view.current.page);
+      if (view.current.scrollTop > 0) {
+        element.scrollTop = view.current.scrollTop;
+        element.scrollLeft = view.current.scrollLeft;
+      } else if (savedPage && view.current.page > 1) {
+        element.scrollTop = Math.max(0, savedPage.offsetTop - 16);
+      }
+      scrollRestored.current = true;
+      viewReady.current = true;
+      updatePageFromScroll();
+      persistView();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [pdf, pageAspect]);
+  const updatePageFromScroll = () => {
+    const element = viewport.current;
+    if (!element) return;
+    const rect = element.getBoundingClientRect();
+    const hit = document.elementFromPoint(
+      rect.left + rect.width / 2,
+      Math.min(rect.bottom - 1, rect.top + 24),
+    );
+    const pageElement = hit?.closest<HTMLElement>("[data-pdf-page]");
+    const next = Number(pageElement?.dataset.pdfPage);
+    if (Number.isInteger(next) && next >= 1 && next <= (pdf?.numPages || 1)) {
+      view.current.page = next;
+      setPage((old) => (old === next ? old : next));
+    }
+  };
   const changePage = (next: number) => {
-    view.current.page = next;
-    setPage(next);
-    persistView();
+    const target = pageElements.current.get(next),
+      element = viewport.current;
+    if (!target || !element) return;
+    element.scrollTo({
+      top: Math.max(0, target.offsetTop - 16),
+      behavior: "smooth",
+    });
   };
   const changeZoom = (next: number) => {
     view.current.zoom = next;
@@ -307,6 +342,7 @@ export function PDFPreview({
           if (!viewReady.current || !viewport.current) return;
           view.current.scrollTop = viewport.current.scrollTop;
           view.current.scrollLeft = viewport.current.scrollLeft;
+          updatePageFromScroll();
           if (scrollTimer.current) clearTimeout(scrollTimer.current);
           scrollTimer.current = window.setTimeout(() => {
             scrollTimer.current = 0;
@@ -316,13 +352,126 @@ export function PDFPreview({
       >
         {error ? (
           <div className="workbench-empty">{error}</div>
+        ) : !pdf ? (
+          <div className="workbench-empty">正在读取 PDF…</div>
         ) : (
-          <>
-            <canvas ref={canvas} aria-label="PDF 页面" />
-            {!pdf && <div className="workbench-empty">正在读取 PDF…</div>}
-          </>
+          Array.from({ length: pdf.numPages }, (_, index) => {
+            const number = index + 1;
+            const estimatedWidth = Math.max(
+              0.1,
+              Math.min(2, (width - 40) / 612),
+            );
+            const estimatedHeight = (612 / pageAspect) * estimatedWidth * zoom;
+            return (
+              <div
+                className="pdf-page"
+                key={number}
+                data-pdf-page={number}
+                ref={(element) => {
+                  if (element) {
+                    pageElements.current.set(number, element);
+                    pageObserver.current?.observe(element);
+                  } else {
+                    pageElements.current.delete(number);
+                  }
+                }}
+                style={{ minHeight: estimatedHeight }}
+              >
+                <PDFPageCanvas
+                  pdf={pdf}
+                  number={number}
+                  width={width}
+                  zoom={zoom}
+                  active={visiblePages.has(number)}
+                  pageAspect={pageAspect}
+                />
+              </div>
+            );
+          })
         )}
       </div>
     </div>
+  );
+}
+
+function PDFPageCanvas({
+  pdf,
+  number,
+  width,
+  zoom,
+  active,
+  pageAspect,
+}: {
+  pdf: pdfjs.PDFDocumentProxy;
+  number: number;
+  width: number;
+  zoom: number;
+  active: boolean;
+  pageAspect: number;
+}) {
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const [height, setHeight] = useState(0),
+    [error, setError] = useState("");
+  const estimatedHeight =
+    (612 / pageAspect) * Math.max(0.1, Math.min(2, (width - 40) / 612)) * zoom;
+  useEffect(() => {
+    let canceled = false,
+      render: pdfjs.RenderTask | undefined;
+    if (!active || !canvas.current) return;
+    setError("");
+    void (async () => {
+      try {
+        const item = await pdf.getPage(number);
+        if (canceled) return;
+        const base = item.getViewport({ scale: 1 });
+        const scale =
+          Math.max(0.1, Math.min(2, (width - 40) / base.width)) * zoom;
+        const logicalView = item.getViewport({ scale });
+        let outputScale = Math.max(1, window.devicePixelRatio || 1);
+        outputScale = Math.min(
+          outputScale,
+          Math.sqrt(
+            MAX_CANVAS_PIXELS / (logicalView.width * logicalView.height),
+          ),
+        );
+        const renderView = item.getViewport({ scale: scale * outputScale });
+        const target = canvas.current;
+        if (!target) return;
+        target.width = Math.ceil(renderView.width);
+        target.height = Math.ceil(renderView.height);
+        target.style.width = `${logicalView.width}px`;
+        target.style.height = `${logicalView.height}px`;
+        setHeight(logicalView.height);
+        const context = target.getContext("2d");
+        if (!context) throw new Error("浏览器无法渲染 PDF");
+        render = item.render({ canvasContext: context, viewport: renderView });
+        await render.promise;
+      } catch (error) {
+        if (
+          !canceled &&
+          (error as Error).name !== "RenderingCancelledException"
+        )
+          setError((error as Error).message || "PDF 页面渲染失败");
+      }
+    })();
+    return () => {
+      canceled = true;
+      render?.cancel();
+    };
+  }, [pdf, number, width, zoom, active]);
+  return (
+    <>
+      <canvas
+        ref={canvas}
+        className="pdf-page-canvas"
+        aria-label={number === 1 ? "PDF 页面" : `PDF 第 ${number} 页`}
+        style={{ minHeight: height || estimatedHeight }}
+      />
+      {error && (
+        <div className="pdf-page-error" role="alert">
+          第 {number} 页：{error}
+        </div>
+      )}
+    </>
   );
 }

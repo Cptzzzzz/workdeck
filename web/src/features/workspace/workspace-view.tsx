@@ -2,6 +2,7 @@ import { Select } from "../../components/select";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
+  Check,
   ChevronDown,
   ChevronRight,
   File,
@@ -15,14 +16,12 @@ import {
   Pencil,
   Trash2,
   Server,
-  Settings2,
-  UserRound,
   TerminalSquare,
   X,
-  ListChecks,
   Eye,
   EyeOff,
   PanelsTopLeft,
+  Search,
 } from "lucide-react";
 import type {
   WorkspaceController,
@@ -30,18 +29,12 @@ import type {
   ConflictSnapshot,
 } from "./use-workspace";
 import type { CreateIntent, DraftIdentity } from "../../services/files/drafts";
-import {
-  listPendingCancels,
-  rememberPendingCancel,
-  forgetPendingCancel,
-} from "../../services/files/pending-cancel-store";
 import { DirectoryPicker } from "../management/forms";
 import type { ComputeNode, TerminalRecord } from "../../types";
 import type {
   DeleteStatus,
   DeleteOutcome,
   ArchivedOperation,
-  PendingWrite,
 } from "../../services/files/types";
 import { formatBytes, formatLatency } from "../../network-metrics";
 import { FileServiceError } from "../../services/files/client";
@@ -63,31 +56,26 @@ const PDFPreview = lazy(() =>
 const LargeTextPreview = lazy(() =>
   import("./large-text-preview").then((m) => ({ default: m.LargeTextPreview })),
 );
+const WORKSPACE_FILE_DRAG_TYPE = "application/x-workdeck-workspace-file";
 
 export function WorkspaceSidebar({
   controller,
   onSessions,
   onNodes,
-  onAccount,
-  onSettings,
   onNewItem,
-  onRename,
   onDelete,
   onChangeRoot,
   onArchivedIntent,
   onArchivedSave,
-  onPendingWrites,
   onSwitchMode,
   onConfirmRelayDownload,
-  supportsPending,
+  node,
+  terminal,
 }: {
   controller: WorkspaceController;
   onSessions: () => void;
   onNodes: () => void;
-  onAccount: () => void;
-  onSettings: () => void;
   onNewItem: () => void;
-  onRename: (path: string) => void;
   onDelete: (
     path: string,
     directory: boolean,
@@ -96,15 +84,20 @@ export function WorkspaceSidebar({
   onChangeRoot: () => void;
   onArchivedIntent: (intent: CreateIntent) => void;
   onArchivedSave: (identity: DraftIdentity, source: "page" | "stored") => void;
-  onPendingWrites: () => void;
   onSwitchMode: () => void;
   onConfirmRelayDownload: (
     size: number,
     signal?: AbortSignal,
   ) => Promise<boolean>;
-  supportsPending: boolean;
+  node?: ComputeNode;
+  terminal?: TerminalRecord;
 }) {
   const [filterInput, setFilterInput] = useState("");
+  const [renamingPath, setRenamingPath] = useState<string | null>(null);
+  const [renameValue, setRenameValue] = useState("");
+  const [renameError, setRenameError] = useState("");
+  const [renameBusy, setRenameBusy] = useState(false);
+  const renameInput = useRef<HTMLInputElement>(null);
   const [contextMenu, setContextMenu] = useState<{
     path: string;
     name: string;
@@ -114,6 +107,88 @@ export function WorkspaceSidebar({
     trigger: HTMLElement;
   } | null>(null);
   const contextRef = useRef<HTMLDivElement>(null);
+  const treeRef = useRef<HTMLDivElement>(null);
+  const [selectedFiles, setSelectedFiles] = useState<string[]>([]);
+  const selectionAnchor = useRef<string | null>(null);
+  useEffect(() => {
+    setSelectedFiles([]);
+    selectionAnchor.current = null;
+    setContextMenu(null);
+  }, [controller.workspace?.id, controller.workspace?.root_revision]);
+  const visibleFiles = () =>
+    Array.from(
+      treeRef.current?.querySelectorAll<HTMLElement>(
+        '[data-tree-file="true"]:not([aria-disabled="true"])',
+      ) || [],
+      (row) => row.dataset.treePath!,
+    );
+  const selectFile = (path: string, toggle: boolean, range: boolean) => {
+    if (range && selectionAnchor.current) {
+      const paths = visibleFiles();
+      const from = paths.indexOf(selectionAnchor.current),
+        to = paths.indexOf(path);
+      if (from >= 0 && to >= 0) {
+        const span = paths.slice(Math.min(from, to), Math.max(from, to) + 1);
+        setSelectedFiles((previous) =>
+          toggle ? [...new Set([...previous, ...span])] : span,
+        );
+        return;
+      }
+    }
+    selectionAnchor.current = path;
+    if (toggle) {
+      setSelectedFiles((previous) =>
+        previous.includes(path)
+          ? previous.filter((p) => p !== path)
+          : [...previous, path],
+      );
+    } else {
+      setSelectedFiles([path]);
+    }
+  };
+  const batchMenu =
+    !!contextMenu &&
+    !contextMenu.directory &&
+    selectedFiles.length > 1 &&
+    selectedFiles.includes(contextMenu.path);
+  useEffect(() => {
+    if (renamingPath) {
+      renameInput.current?.focus();
+      renameInput.current?.select();
+    }
+  }, [renamingPath]);
+  const beginInlineRename = (path: string) => {
+    setRenamingPath(path);
+    setRenameValue(path.split("/").pop() || path);
+    setRenameError("");
+    setContextMenu(null);
+  };
+  const cancelInlineRename = () => {
+    setRenamingPath(null);
+    setRenameError("");
+    setRenameBusy(false);
+  };
+  const commitInlineRename = async (event: React.FormEvent) => {
+    event.preventDefault();
+    const path = renamingPath,
+      workspace = controller.workspace;
+    if (!path || !workspace || renameBusy) return;
+    setRenameBusy(true);
+    setRenameError("");
+    try {
+      await controller.renameItem(
+        path,
+        renameValue,
+        workspace.id,
+        workspace.root_revision,
+      );
+      setRenamingPath(null);
+    } catch (error) {
+      setRenameError((error as Error).message);
+    } finally {
+      setRenameBusy(false);
+    }
+  };
   useEffect(() => {
     if (!contextMenu) return;
     contextRef.current
@@ -165,8 +240,87 @@ export function WorkspaceSidebar({
       revision: controller.workspace.root_revision,
       intent,
     };
-    uploadInput.current?.click();
+    if (uploadInput.current) {
+      uploadInput.current.multiple = !intent;
+      uploadInput.current.click();
+    }
   };
+  const handleTreeKeyDown = (
+    event: React.KeyboardEvent<HTMLElement>,
+    path: string,
+    directory: boolean,
+    open: boolean,
+    disabled: boolean,
+  ) => {
+    // Tree items are nested DOM elements; keep a key action scoped to the
+    // focused row so ancestor directories do not also toggle or move focus.
+    event.stopPropagation();
+    const rows = Array.from(
+      treeRef.current?.querySelectorAll<HTMLElement>(
+        '[role="treeitem"][data-tree-path]:not([aria-disabled="true"])',
+      ) || [],
+    );
+    const index = rows.indexOf(event.currentTarget);
+    const focusRow = (row?: HTMLElement) => {
+      if (!row) return;
+      event.preventDefault();
+      row.focus();
+    };
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a") {
+      event.preventDefault();
+      setSelectedFiles(visibleFiles());
+      return;
+    }
+    if (event.key === " " && !directory && !disabled) {
+      event.preventDefault();
+      selectFile(path, true, event.shiftKey);
+      return;
+    }
+    if (event.key === "ArrowDown") focusRow(rows[index + 1]);
+    else if (event.key === "ArrowUp") focusRow(rows[index - 1]);
+    else if (event.key === "Home") focusRow(rows[0]);
+    else if (event.key === "End") focusRow(rows[rows.length - 1]);
+    else if (event.key === "ArrowRight" && directory) {
+      event.preventDefault();
+      if (!open) void controller.toggle(path);
+      else
+        focusRow(
+          rows.find((row) => row.dataset.treePath?.startsWith(`${path}/`)),
+        );
+    } else if (event.key === "ArrowLeft" && directory && open) {
+      event.preventDefault();
+      void controller.toggle(path);
+    } else if (event.key === "ArrowLeft") {
+      const slash = path.lastIndexOf("/"),
+        parent = slash < 0 ? "." : path.slice(0, slash);
+      if (parent !== ".")
+        focusRow(
+          rows.find(
+            (row) =>
+              row.dataset.treePath === parent &&
+              row.getAttribute("aria-expanded") !== null,
+          ),
+        );
+      else {
+        event.preventDefault();
+        treeRef.current?.parentElement
+          ?.querySelector<HTMLButtonElement>(".workbench-root")
+          ?.focus();
+      }
+    } else if ((event.key === "Enter" || event.key === " ") && !disabled) {
+      event.preventDefault();
+      if (directory) void controller.toggle(path);
+      else void controller.openFile(path);
+    }
+  };
+  const selectedTreePath =
+    controller.document?.path ||
+    controller.preview?.path ||
+    (controller.selectedDirectory === "." ? "" : controller.selectedDirectory);
+  const firstTreeEntry = controller.directories["."]?.entries[0];
+  const firstTreePath = firstTreeEntry
+    ? controller.childPath(".", firstTreeEntry.name)
+    : "";
   const renderDirectory = (path: string, depth: number): React.ReactNode => {
     const listing = controller.directories[path];
     if (!listing) return null;
@@ -174,6 +328,7 @@ export function WorkspaceSidebar({
       <>
         {listing.filter && (
           <div
+            role="presentation"
             className="file-tree-filter-status"
             style={{ paddingLeft: 12 + depth * 15 }}
           >
@@ -188,60 +343,175 @@ export function WorkspaceSidebar({
               folder = entry.kind === "directory",
               open = controller.expanded.has(child);
             return (
-              <div key={child}>
-                <div className="file-tree-entry">
-                  <button
-                    className={
-                      "file-tree-row " +
-                      (folder && controller.selectedDirectory === child
-                        ? "selected-directory"
+              <div
+                key={child}
+                className="file-tree-entry"
+                role="treeitem"
+                aria-expanded={folder ? open : undefined}
+                aria-selected={
+                  folder
+                    ? controller.selectedDirectory === child
+                    : selectedFiles.length
+                      ? selectedFiles.includes(child)
+                      : selectedTreePath === child
+                }
+                data-tree-file={entry.kind === "file"}
+                aria-disabled={entry.restricted || !controller.fileReady}
+                aria-label={entry.name}
+                data-tree-path={child}
+                tabIndex={
+                  selectedTreePath === child ||
+                  (!selectedTreePath && firstTreePath === child)
+                    ? 0
+                    : -1
+                }
+                onContextMenu={(event) => {
+                  event.stopPropagation();
+                  if (
+                    entry.restricted ||
+                    !controller.fileReady ||
+                    (entry.kind !== "file" && !folder)
+                  )
+                    return;
+                  event.preventDefault();
+                  if (folder) setSelectedFiles([]);
+                  else if (!selectedFiles.includes(child))
+                    selectFile(child, false, false);
+                  setContextMenu({
+                    path: child,
+                    name: entry.name,
+                    directory: folder,
+                    x: Math.max(
+                      4,
+                      Math.min(event.clientX, window.innerWidth - 224),
+                    ),
+                    y: Math.max(
+                      4,
+                      Math.min(event.clientY, window.innerHeight - 210),
+                    ),
+                    trigger: event.currentTarget,
+                  });
+                }}
+                onClick={(event) => {
+                  // A child file click otherwise bubbles to every open parent
+                  // folder, whose click handler collapses that folder.
+                  event.stopPropagation();
+                  event.currentTarget.focus();
+                  if (entry.restricted || !controller.fileReady) return;
+                  if (folder) {
+                    setSelectedFiles([]);
+                    selectionAnchor.current = null;
+                  } else if (entry.kind === "file") {
+                    selectFile(
+                      child,
+                      event.ctrlKey || event.metaKey,
+                      event.shiftKey,
+                    );
+                    if (event.ctrlKey || event.metaKey || event.shiftKey)
+                      return;
+                  }
+                  void (folder
+                    ? controller.toggle(child)
+                    : controller.openFile(child));
+                }}
+                onKeyDown={(event) =>
+                  handleTreeKeyDown(
+                    event,
+                    child,
+                    folder,
+                    open,
+                    entry.restricted || !controller.fileReady,
+                  )
+                }
+              >
+                <div
+                  className={
+                    "file-tree-row " +
+                    (folder && controller.selectedDirectory === child
+                      ? "selected-directory"
+                      : !folder &&
+                          (selectedFiles.length
+                            ? selectedFiles.includes(child)
+                            : selectedTreePath === child)
+                        ? "selected-file"
                         : "")
-                    }
-                    style={{ paddingLeft: 12 + depth * 15 }}
-                    disabled={entry.restricted || !controller.fileReady}
-                    title={entry.restricted ? "此文件类型暂不可操作" : child}
-                    onContextMenu={(event) => {
-                      if (
-                        entry.restricted ||
-                        (entry.kind !== "file" && !folder)
-                      )
-                        return;
+                  }
+                  style={{ paddingLeft: 12 + depth * 15 }}
+                  title={entry.restricted ? "此文件类型暂不可操作" : child}
+                  draggable={
+                    !folder && !entry.restricted && controller.fileReady
+                  }
+                  onDragStart={(event) => {
+                    if (folder || entry.restricted || !controller.fileReady) {
                       event.preventDefault();
-                      setContextMenu({
-                        path: child,
-                        name: entry.name,
-                        directory: folder,
-                        x: Math.max(
-                          4,
-                          Math.min(event.clientX, window.innerWidth - 200),
-                        ),
-                        y: Math.max(
-                          4,
-                          Math.min(event.clientY, window.innerHeight - 155),
-                        ),
-                        trigger: event.currentTarget,
-                      });
-                    }}
-                    onClick={() =>
-                      void (folder
-                        ? controller.toggle(child)
-                        : controller.openFile(child))
+                      return;
                     }
-                  >
-                    {folder ? (
-                      open ? (
-                        <ChevronDown size={13} />
-                      ) : (
-                        <ChevronRight size={13} />
-                      )
+                    event.dataTransfer.setData(WORKSPACE_FILE_DRAG_TYPE, child);
+                    event.dataTransfer.setData("text/plain", child);
+                    event.dataTransfer.effectAllowed = "copy";
+                  }}
+                >
+                  {folder ? (
+                    open ? (
+                      <ChevronDown size={13} />
                     ) : (
-                      <span className="file-tree-spacer" />
-                    )}
-                    {folder ? <Folder size={15} /> : <File size={15} />}
+                      <ChevronRight size={13} />
+                    )
+                  ) : (
+                    <span className="file-tree-spacer" />
+                  )}
+                  {folder ? <Folder size={15} /> : <File size={15} />}
+                  {renamingPath === child ? (
+                    <form
+                      className="file-tree-rename"
+                      onSubmit={(event) => void commitInlineRename(event)}
+                      onClick={(event) => event.stopPropagation()}
+                      onKeyDown={(event) => {
+                        event.stopPropagation();
+                        if (event.key === "Escape") {
+                          event.preventDefault();
+                          cancelInlineRename();
+                        }
+                      }}
+                    >
+                      <input
+                        ref={renameInput}
+                        aria-label="重命名文件名称"
+                        value={renameValue}
+                        maxLength={255}
+                        disabled={renameBusy}
+                        onChange={(event) => setRenameValue(event.target.value)}
+                      />
+                      <button
+                        type="submit"
+                        aria-label="确认重命名"
+                        title="保存名称 (Enter)"
+                        disabled={renameBusy || !renameValue.trim()}
+                      >
+                        <Check size={13} />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="取消重命名"
+                        title="取消 (Esc)"
+                        disabled={renameBusy}
+                        onClick={cancelInlineRename}
+                      >
+                        <X size={13} />
+                      </button>
+                      {renameError && (
+                        <span className="file-tree-rename-error" role="alert">
+                          {renameError}
+                        </span>
+                      )}
+                    </form>
+                  ) : (
                     <span>{entry.name}</span>
-                  </button>
+                  )}
                 </div>
-                {folder && open && renderDirectory(child, depth + 1)}
+                {folder && open && (
+                  <div role="group">{renderDirectory(child, depth + 1)}</div>
+                )}
               </div>
             );
           })}
@@ -259,7 +529,7 @@ export function WorkspaceSidebar({
           </button>
         )}
         {listing.truncated && (
-          <div className="file-tree-warning">
+          <div role="presentation" className="file-tree-warning">
             目录扫描或结果数量达到上限，列表可能不完整。可选择此目录并按名称筛选。
           </div>
         )}
@@ -287,22 +557,22 @@ export function WorkspaceSidebar({
           <input
             ref={uploadInput}
             type="file"
+            multiple
             hidden
             onChange={(event) => {
-              const file = event.currentTarget.files?.[0],
+              const files = Array.from(event.currentTarget.files || []),
                 target = uploadTarget.current;
               event.currentTarget.value = "";
-              if (file && target)
+              if (files.length && target)
                 void controller
-                  .uploadFile(
-                    file,
+                  .uploadFiles(
+                    files,
                     target.parent,
                     target.workspace,
                     target.revision,
                     target.intent,
                   )
                   .catch((e) => {
-                    controller.clearTransfer();
                     if ((e as Error).name !== "AbortError")
                       controller.reportError((e as Error).message);
                   });
@@ -397,23 +667,23 @@ export function WorkspaceSidebar({
             );
           }}
         >
-          <label
-            htmlFor="directory-filter"
-            title={controller.selectedDirectory}
-          >
-            筛选所选目录：{controller.selectedDirectory}
-          </label>
           <div>
             <input
               id="directory-filter"
               value={filterInput}
               maxLength={64}
-              placeholder="按名称筛选"
+              placeholder={`在 ${controller.selectedDirectory || "."} 中筛选`}
+              aria-label={`筛选目录 ${controller.selectedDirectory}`}
               disabled={!controller.fileReady}
               onChange={(event) => setFilterInput(event.target.value)}
             />
-            <button type="submit" disabled={!controller.fileReady}>
-              筛选
+            <button
+              type="submit"
+              aria-label="筛选文件"
+              title="筛选文件"
+              disabled={!controller.fileReady}
+            >
+              <Search size={14} />
             </button>
           </div>
           {controller.directoryFilters.get(controller.selectedDirectory) && (
@@ -430,103 +700,6 @@ export function WorkspaceSidebar({
               清除筛选
             </button>
           )}
-          <div className="file-tree-status-row">
-            <button
-              type="button"
-              className="file-tree-pending"
-              title={
-                supportsPending
-                  ? "查看节点待处理写入"
-                  : "升级节点后可查看待处理写入"
-              }
-              aria-label="查看节点待处理写入"
-              disabled={!supportsPending || !controller.fileReady}
-              onClick={onPendingWrites}
-            >
-              <ListChecks size={14} /> 节点待处理写入
-            </button>
-            <details className="file-network">
-              <summary title="查看文件传输网络详情">
-                {controller.fileMetrics ? (
-                  <>
-                    {controller.fileMetrics.route === "direct"
-                      ? "直连"
-                      : "中转"}{" "}
-                    {formatLatency(
-                      controller.fileMetrics.route === "direct"
-                        ? controller.fileMetrics.directLatency
-                        : controller.fileMetrics.relayLatency,
-                    )}{" "}
-                    · ↑
-                    {formatBytes(
-                      controller.fileMetrics.traffic[
-                        controller.fileMetrics.route
-                      ].sendRate,
-                    )}
-                    /s ↓
-                    {formatBytes(
-                      controller.fileMetrics.traffic[
-                        controller.fileMetrics.route
-                      ].receiveRate,
-                    )}
-                    /s
-                  </>
-                ) : (
-                  controller.connection
-                )}
-              </summary>
-              <div className="file-network-details" role="status">
-                <div>文件链路：{controller.connection}</div>
-                {controller.fileMetrics && (
-                  <>
-                    <div>
-                      中转延迟：
-                      {formatLatency(controller.fileMetrics.relayLatency)}
-                    </div>
-                    <div>
-                      直连延迟：
-                      {formatLatency(controller.fileMetrics.directLatency)}
-                    </div>
-                    {controller.fileMetrics.tailscaleCandidate && (
-                      <div>
-                        {controller.fileMetrics.tailscaleCandidate ===
-                        "possible"
-                          ? "候选地址可能使用 Tailscale；底层路径未确认"
-                          : controller.fileMetrics.tailscaleCandidate ===
-                              "other"
-                            ? "已选候选地址不符合 Tailscale 地址范围"
-                            : "浏览器未提供足够信息判断 Tailscale 路径"}
-                      </div>
-                    )}
-                    <div>
-                      上行：
-                      {formatBytes(
-                        controller.fileMetrics.traffic[
-                          controller.fileMetrics.route
-                        ].sendRate,
-                      )}
-                      /s
-                    </div>
-                    <div>
-                      下行：
-                      {formatBytes(
-                        controller.fileMetrics.traffic[
-                          controller.fileMetrics.route
-                        ].receiveRate,
-                      )}
-                      /s
-                    </div>
-                    {controller.fileMetrics.adaptiveDelayMs > 0 && (
-                      <div>
-                        终端优先：文件块间隔{" "}
-                        {controller.fileMetrics.adaptiveDelayMs} ms
-                      </div>
-                    )}
-                  </>
-                )}
-              </div>
-            </details>
-          </div>
         </form>
       )}
       {controller.workspace && !controller.fileReady && (
@@ -534,7 +707,21 @@ export function WorkspaceSidebar({
           文件连接不可用，以下是上次读取的目录，可能已过期。
         </div>
       )}
-      <div className="file-tree">{renderDirectory(".", 0)}</div>
+      <div
+        ref={treeRef}
+        className="file-tree"
+        role="tree"
+        aria-label="工作区文件"
+        aria-multiselectable="true"
+        aria-description="按 Ctrl 或 Command 加选文件，按 Shift 选择连续文件，右键下载所选文件。"
+      >
+        {renderDirectory(".", 0)}
+      </div>
+      {selectedFiles.length > 1 && (
+        <div className="file-selection-summary" role="status">
+          已选 {selectedFiles.length} 个文件 · 右键下载
+        </div>
+      )}
       {controller.deletedDrafts.length > 0 && (
         <div className="workbench-intents">
           <b>已删除文件的草稿</b>
@@ -703,7 +890,9 @@ export function WorkspaceSidebar({
       )}
       {controller.downloadMessage && (
         <div className="workbench-hint" role="status">
-          {controller.downloadMessage}
+          <span className="file-transfer-result">
+            {controller.downloadMessage}
+          </span>
           <button onClick={controller.clearDownloadMessage}>关闭</button>
         </div>
       )}
@@ -776,27 +965,130 @@ export function WorkspaceSidebar({
           ))}
         </div>
       )}
-      <div className="workbench-management">
-        <button title="会话管理" aria-label="会话管理" onClick={onSessions}>
-          <TerminalSquare size={17} />
-        </button>
-        <button title="节点管理" aria-label="节点管理" onClick={onNodes}>
-          <Server size={17} />
-        </button>
-        <button title="账户管理" aria-label="账户管理" onClick={onAccount}>
-          <UserRound size={17} />
-        </button>
-        <button title="设置" aria-label="设置" onClick={onSettings}>
-          <Settings2 size={17} />
-        </button>
-        <button
-          title="切换到终端模式"
-          aria-label="终端模式"
-          onClick={onSwitchMode}
-        >
-          <PanelsTopLeft size={17} />
-        </button>
-      </div>
+      <section
+        className="workbench-workdeck-panel"
+        aria-label="Workdeck 信息与操作"
+      >
+        <div className="workbench-workdeck-heading">WORKDECK</div>
+        <div className="workbench-workdeck-identity">
+          <span
+            className={
+              "workbench-node-indicator " + (node?.online ? "online" : "")
+            }
+          />
+          <span
+            className="workbench-workdeck-copy"
+            title={node?.name || "未选择节点"}
+          >
+            <b>{node?.name || "未选择节点"}</b>
+            <small title={terminal?.name || "未选择会话"}>
+              {terminal?.kind === "codex" ? "Codex · " : "终端 · "}
+              {terminal?.name || "未选择会话"}
+            </small>
+          </span>
+        </div>
+        <div className="workbench-workdeck-status">
+          <details className="file-network">
+            <summary title="查看文件传输链路详情">
+              <span
+                className={
+                  "workbench-network-dot " +
+                  (controller.fileReady ? "online" : "")
+                }
+              />
+              {controller.fileMetrics?.route === "direct"
+                ? "直连"
+                : controller.fileMetrics
+                  ? "WebSocket 中转"
+                  : controller.connection}
+              {controller.fileMetrics && (
+                <>
+                  <span>
+                    {formatLatency(
+                      controller.fileMetrics.route === "direct"
+                        ? controller.fileMetrics.directLatency
+                        : controller.fileMetrics.relayLatency,
+                    )}
+                  </span>
+                  <small>
+                    ↑
+                    {formatBytes(
+                      controller.fileMetrics.traffic[
+                        controller.fileMetrics.route
+                      ].sendRate,
+                    )}
+                    /s
+                  </small>
+                  <small>
+                    ↓
+                    {formatBytes(
+                      controller.fileMetrics.traffic[
+                        controller.fileMetrics.route
+                      ].receiveRate,
+                    )}
+                    /s
+                  </small>
+                </>
+              )}
+            </summary>
+            <div className="file-network-details" role="status">
+              <div>文件链路：{controller.connection}</div>
+              {controller.fileMetrics && (
+                <>
+                  <div>
+                    中转延迟：
+                    {formatLatency(controller.fileMetrics.relayLatency)}
+                  </div>
+                  <div>
+                    直连延迟：
+                    {formatLatency(controller.fileMetrics.directLatency)}
+                  </div>
+
+                  <div>
+                    上行：
+                    {formatBytes(
+                      controller.fileMetrics.traffic[
+                        controller.fileMetrics.route
+                      ].sendRate,
+                    )}
+                    /s
+                  </div>
+                  <div>
+                    下行：
+                    {formatBytes(
+                      controller.fileMetrics.traffic[
+                        controller.fileMetrics.route
+                      ].receiveRate,
+                    )}
+                    /s
+                  </div>
+                  {controller.fileMetrics.adaptiveDelayMs > 0 && (
+                    <div>
+                      终端优先：文件块间隔{" "}
+                      {controller.fileMetrics.adaptiveDelayMs} ms
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          </details>
+        </div>
+        <div className="workbench-management">
+          <button title="会话管理" aria-label="会话管理" onClick={onSessions}>
+            <TerminalSquare size={17} />
+          </button>
+          <button title="节点管理" aria-label="节点管理" onClick={onNodes}>
+            <Server size={17} />
+          </button>
+          <button
+            title="切换到终端模式"
+            aria-label="终端模式"
+            onClick={onSwitchMode}
+          >
+            <PanelsTopLeft size={17} />
+          </button>
+        </div>
+      </section>
       {contextMenu &&
         createPortal(
           <div
@@ -806,30 +1098,51 @@ export function WorkspaceSidebar({
             aria-label={`${contextMenu.name} 的操作`}
             style={{ left: contextMenu.x, top: contextMenu.y }}
           >
-            <button
-              role="menuitem"
-              aria-label={`重命名 ${contextMenu.name}`}
-              disabled={
-                !controller.supportsRename ||
-                controller.renaming ||
-                !controller.fileReady
-              }
-              onClick={() => {
-                const path = contextMenu.path;
-                setContextMenu(null);
-                onRename(path);
-              }}
-            >
-              <Pencil size={14} />
-              重命名
-            </button>
+            {!batchMenu && !contextMenu.directory && (
+              <button
+                role="menuitem"
+                aria-label={`打开 ${contextMenu.name}`}
+                disabled={!controller.fileReady}
+                onClick={() => {
+                  const path = contextMenu.path;
+                  setContextMenu(null);
+                  void controller.openFile(path);
+                }}
+              >
+                <File size={14} />
+                打开
+              </button>
+            )}
+            {!batchMenu && (
+              <button
+                role="menuitem"
+                aria-label={`重命名 ${contextMenu.name}`}
+                disabled={
+                  !controller.supportsRename ||
+                  controller.renaming ||
+                  !controller.fileReady
+                }
+                onClick={() => {
+                  const path = contextMenu.path;
+                  setContextMenu(null);
+                  beginInlineRename(path);
+                }}
+              >
+                <Pencil size={14} />
+                重命名
+              </button>
+            )}
             {!contextMenu.directory && (
               <button
                 role="menuitem"
-                aria-label={`下载 ${contextMenu.name}`}
+                aria-label={
+                  batchMenu
+                    ? `下载所选 ${selectedFiles.length} 个文件（ZIP）`
+                    : `下载 ${contextMenu.name}`
+                }
                 disabled={!!controller.transfer || !controller.fileReady}
                 onClick={() => {
-                  const path = contextMenu.path;
+                  const path = batchMenu ? selectedFiles : contextMenu.path;
                   setContextMenu(null);
                   void controller
                     .download(path, onConfirmRelayDownload)
@@ -840,454 +1153,37 @@ export function WorkspaceSidebar({
                 }}
               >
                 <Download size={14} />
-                下载
+                {batchMenu
+                  ? `下载所选 ${selectedFiles.length} 个文件（ZIP）`
+                  : "下载"}
               </button>
             )}
-            <button
-              role="menuitem"
-              className="danger-text"
-              aria-label={`删除 ${contextMenu.name}`}
-              disabled={
-                !controller.supportsDelete ||
-                controller.renaming ||
-                !controller.fileReady
-              }
-              onClick={() => {
-                const { path, directory } = contextMenu;
-                setContextMenu(null);
-                onDelete(path, directory);
-              }}
-            >
-              <Trash2 size={14} />
-              删除
-            </button>
+            {!batchMenu && (
+              <>
+                <div className="file-context-menu-separator" role="separator" />
+                <button
+                  role="menuitem"
+                  className="danger-text"
+                  aria-label={`删除 ${contextMenu.name}`}
+                  disabled={
+                    !controller.supportsDelete ||
+                    controller.renaming ||
+                    !controller.fileReady
+                  }
+                  onClick={() => {
+                    const { path, directory } = contextMenu;
+                    setContextMenu(null);
+                    onDelete(path, directory);
+                  }}
+                >
+                  <Trash2 size={14} />
+                  删除
+                </button>
+              </>
+            )}
           </div>,
           document.body,
         )}
-    </div>
-  );
-}
-
-export function PendingWritesForm({
-  controller,
-  onClose,
-  onBusy,
-}: {
-  controller: WorkspaceController;
-  onClose: () => void;
-  onBusy: (busy: boolean) => void;
-}) {
-  const latest = useRef(controller);
-  latest.current = controller;
-  const sequence = useRef(0);
-  const [items, setItems] = useState<PendingWrite[]>([]);
-  const [unconfirmed, setUnconfirmed] = useState<PendingWrite[]>([]);
-  const [review, setReview] = useState<PendingWrite | null>(null);
-  const [forgetReview, setForgetReview] = useState<PendingWrite | null>(null);
-  const [checked, setChecked] = useState<Set<string>>(new Set());
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const [message, setMessage] = useState("");
-  const load = async () => {
-    const current = latest.current,
-      client = current.client,
-      workspace = current.workspace;
-    if (!client || !workspace || !current.fileReady) {
-      setError("文件连接未就绪，请重新连接后核对。");
-      return;
-    }
-    const seq = ++sequence.current;
-    setBusy(true);
-    onBusy(true);
-    setError("");
-    setReview(null);
-    try {
-      const stored = await listPendingCancels(workspace);
-      const found: PendingWrite[] = [];
-      let offset = 0;
-      for (;;) {
-        const page = await client.pendingWrites(offset);
-        found.push(...page.items);
-        if (found.length > 16 || page.next > 16)
-          throw new Error("待处理写入数量超出限制，请重新核对。");
-        if (!page.has_more) break;
-        offset = page.next;
-      }
-      if (
-        seq !== sequence.current ||
-        latest.current.client !== client ||
-        latest.current.workspace?.id !== workspace.id ||
-        latest.current.workspace?.root_revision !== workspace.root_revision
-      )
-        return;
-      setItems(found);
-      setUnconfirmed(stored);
-    } catch (e) {
-      if (seq === sequence.current) setError((e as Error).message);
-    } finally {
-      if (seq === sequence.current) {
-        setBusy(false);
-        onBusy(false);
-      }
-    }
-  };
-  useEffect(() => {
-    void load();
-    return () => {
-      sequence.current++;
-      onBusy(false);
-    };
-  }, [
-    controller.client,
-    controller.workspace?.id,
-    controller.workspace?.root_revision,
-  ]);
-  useEffect(() => {
-    setChecked(new Set());
-    setForgetReview(null);
-  }, [controller.workspace?.id, controller.workspace?.root_revision]);
-  const cancel = async () => {
-    const current = latest.current,
-      client = current.client,
-      item = review;
-    if (
-      !item ||
-      !client ||
-      !current.fileReady ||
-      current.transfer ||
-      current.renaming ||
-      current.workspace?.id !== item.workspace_id ||
-      current.workspace?.root_revision !== item.root_revision
-    ) {
-      setError("工作区或连接已改变，请重新核对。");
-      return;
-    }
-    if (
-      current.intents.some((entry) => entry.opID === item.id) ||
-      current.documents.some(
-        ([, doc]) => doc.pending?.opID === item.id || doc.saving,
-      )
-    ) {
-      setError("当前浏览器仍在处理此操作，请使用原有的恢复或取消入口。");
-      return;
-    }
-    setBusy(true);
-    onBusy(true);
-    setError("");
-    setMessage("");
-    try {
-      await rememberPendingCancel(current.workspace!, item);
-      setChecked((old) => {
-        const next = new Set(old);
-        next.delete(item.id);
-        return next;
-      });
-      setUnconfirmed(await listPendingCancels(current.workspace!));
-      if (
-        latest.current.client !== client ||
-        latest.current.workspace?.id !== item.workspace_id ||
-        latest.current.workspace?.root_revision !== item.root_revision
-      )
-        throw new Error("工作区或连接已改变，取消请求尚未发送，请核对记录。");
-      await client.cancelPendingWrite(item);
-      if (latest.current.client !== client)
-        throw new Error("连接已改变，请重新核对结果。");
-      await forgetPendingCancel(current.workspace!, item);
-      setMessage(
-        "节点已确认取消。目标文件不会被此操作删除；如暂存文件无法清理，可能需要人工检查。",
-      );
-      setReview(null);
-      await load();
-    } catch (e) {
-      setError(
-        `${(e as Error).message}。若连接中断，请刷新列表核对结果，不要盲目重复。`,
-      );
-    } finally {
-      setBusy(false);
-      onBusy(false);
-    }
-  };
-  const checkResult = async (item: PendingWrite) => {
-    const current = latest.current,
-      client = current.client;
-    if (
-      !client ||
-      !current.fileReady ||
-      current.transfer ||
-      current.renaming ||
-      current.workspace?.id !== item.workspace_id ||
-      !current.workspace ||
-      item.root_revision > current.workspace.root_revision
-    ) {
-      setError("工作区或连接已改变，请重新核对。");
-      return;
-    }
-    if (
-      current.intents.some((entry) => entry.opID === item.id) ||
-      current.documents.some(
-        ([, doc]) => doc.pending?.opID === item.id || doc.saving,
-      )
-    ) {
-      setError("当前浏览器仍在处理此操作，请使用原有的恢复入口。");
-      return;
-    }
-    setBusy(true);
-    onBusy(true);
-    setError("");
-    setMessage("");
-    try {
-      const status =
-        item.root_revision === current.workspace.root_revision
-          ? await client.operationStatus(item.id)
-          : await client.archivedOperationStatus(item.id, item.root_revision);
-      if (latest.current.client !== client)
-        throw new Error("连接已改变，请重新核对结果。");
-      if (
-        (status.state === "committed" && status.version) ||
-        status.state === "aborted"
-      ) {
-        await forgetPendingCancel(
-          { ...current.workspace, root_revision: item.root_revision },
-          item,
-        );
-      } else {
-        setChecked((old) => new Set([...old, item.id]));
-      }
-      setMessage(
-        status.state === "committed" && status.version
-          ? "节点已确认写入完成，请检查目标文件。"
-          : status.state === "aborted"
-            ? "节点已确认取消；目标文件没有由取消操作删除。"
-            : status.state === "receiving" || status.state === "ready"
-              ? "写入仍未提交；请刷新后重新核对是否需要取消。"
-              : "节点尚不能确认写入结果；记录会保留，请检查目标文件，不要盲目重复写入。",
-      );
-      await load();
-    } catch (e) {
-      if (e instanceof FileServiceError && e.code === "OPERATION_NOT_FOUND")
-        setChecked((old) => new Set([...old, item.id]));
-      setError(`${(e as Error).message}。请稍后再次核对。`);
-    } finally {
-      setBusy(false);
-      onBusy(false);
-    }
-  };
-  const forget = async () => {
-    const current = latest.current,
-      item = forgetReview,
-      workspace = current.workspace;
-    if (
-      !item ||
-      !workspace ||
-      workspace.id !== item.workspace_id ||
-      item.root_revision > workspace.root_revision ||
-      !checked.has(item.id)
-    ) {
-      setError("请先核对原操作结果。");
-      return;
-    }
-    setBusy(true);
-    onBusy(true);
-    setError("");
-    try {
-      await forgetPendingCancel(
-        { ...workspace, root_revision: item.root_revision },
-        item,
-      );
-      setUnconfirmed(await listPendingCancels(workspace));
-      setChecked((old) => {
-        const next = new Set(old);
-        next.delete(item.id);
-        return next;
-      });
-      setForgetReview(null);
-      setMessage("已移除本浏览器的追踪记录；节点写入未因此改变。");
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
-      onBusy(false);
-    }
-  };
-  return (
-    <div className="management-panel">
-      <h2>节点待处理写入</h2>
-      <p className="modal-description">
-        仅显示当前工作区修订的节点记录。列表可能随其他设备的操作变化，请在处理前刷新核对。
-      </p>
-      <div className="management-toolbar">
-        <button
-          className="secondary"
-          disabled={busy || !controller.fileReady}
-          onClick={() => void load()}
-        >
-          刷新列表
-        </button>
-      </div>
-      {message && (
-        <div className="workbench-notice" role="status">
-          {message}
-        </div>
-      )}
-      {error && (
-        <div className="form-error" role="alert">
-          {error}
-        </div>
-      )}
-      {busy && <p className="management-empty">正在核对节点记录…</p>}
-      {unconfirmed.length > 0 && (
-        <div className="workbench-notice">
-          <b>本浏览器待核对的取消请求</b>
-          <p>
-            这些请求可能已执行，也可能未送达。请先核对原操作，记录不会触发重试。
-          </p>
-          {unconfirmed.map((item) => (
-            <div key={item.id}>
-              <span title={item.path}>
-                修订 {item.root_revision} · {item.path} · {item.id}
-              </span>{" "}
-              <button
-                className="secondary"
-                disabled={
-                  busy || !controller.fileReady || !!controller.transfer
-                }
-                onClick={() => void checkResult(item)}
-              >
-                核对取消结果
-              </button>
-              <button
-                className="secondary"
-                disabled={busy || !checked.has(item.id)}
-                title={
-                  checked.has(item.id)
-                    ? "移除本浏览器的追踪记录"
-                    : "请先核对原操作结果"
-                }
-                onClick={() => setForgetReview(item)}
-              >
-                移除本地记录
-              </button>
-            </div>
-          ))}
-        </div>
-      )}
-      {!busy && !items.length && !error && (
-        <p className="management-empty">没有待处理的写入。</p>
-      )}
-      <div className="management-list">
-        {items.map((item) => {
-          const local =
-            controller.intents.some((entry) => entry.opID === item.id) ||
-            controller.documents.some(
-              ([, doc]) => doc.pending?.opID === item.id,
-            );
-          const cancellable =
-            item.state === "receiving" || item.state === "ready";
-          const state = (
-            {
-              receiving: "接收中",
-              ready: "等待提交",
-              committing: "提交中",
-              uncertain: "结果不明确",
-            } as Record<string, string>
-          )[item.state];
-          return (
-            <div className="management-item" key={item.id}>
-              <div className="management-item-text">
-                <b title={item.path}>{item.path}</b>
-                <small>
-                  {item.create ? "新建写入" : "已有文件保存"} · {item.offset} /{" "}
-                  {item.size} 字节 · {state}
-                </small>
-                <small>
-                  操作 {item.id} · 更新于{" "}
-                  {new Date(item.updated_at).toLocaleString()}
-                </small>
-                {local && <small>当前浏览器已有记录，请使用原恢复入口。</small>}
-                {!cancellable && (
-                  <small>提交结果尚需核对，不能在此取消。</small>
-                )}
-              </div>
-              <button
-                className="secondary"
-                disabled={
-                  busy ||
-                  !controller.fileReady ||
-                  !!controller.transfer ||
-                  local
-                }
-                onClick={() => {
-                  if (!cancellable) {
-                    void checkResult(item);
-                    return;
-                  }
-                  setReview(item);
-                  setError("");
-                  setMessage("");
-                }}
-              >
-                {cancellable ? "核对并取消" : "核对结果"}
-              </button>
-            </div>
-          );
-        })}
-      </div>
-      {review && (
-        <div className="workbench-notice" role="alert">
-          <p>
-            确认取消“{review.path}
-            ”的未提交写入？其他设备可能仍在使用该操作，取消会中断它。节点会在执行前再次核对进度；目标文件和本地草稿不会由此删除。
-          </p>
-          <button
-            className="secondary"
-            disabled={busy}
-            onClick={() => setReview(null)}
-          >
-            返回
-          </button>
-          <button
-            className="secondary"
-            disabled={busy}
-            onClick={() => void checkResult(review)}
-          >
-            核对该操作结果
-          </button>
-          <button
-            className="danger"
-            disabled={busy}
-            onClick={() => void cancel()}
-          >
-            确认取消写入
-          </button>
-        </div>
-      )}
-      {forgetReview && (
-        <div className="workbench-notice" role="alert">
-          <p>
-            确认移除“{forgetReview.path}
-            ”的本地取消追踪记录？此操作不会取消或修改节点写入。只有确认原请求结果后，才应考虑重新发送操作。
-          </p>
-          <button
-            className="secondary"
-            disabled={busy}
-            onClick={() => setForgetReview(null)}
-          >
-            返回
-          </button>
-          <button
-            className="danger"
-            disabled={busy}
-            onClick={() => void forget()}
-          >
-            确认移除本地记录
-          </button>
-        </div>
-      )}
-      <div className="form-actions">
-        <button className="secondary" disabled={busy} onClick={onClose}>
-          关闭
-        </button>
-      </div>
     </div>
   );
 }
@@ -1324,8 +1220,6 @@ async function downloadArchived(
     const parts: BlobPart[] = [
       prefix + ',"pendingSave":' + pendingPrefix + ',"contentBase64":"',
     ];
-    // 49152 is divisible by three, so concatenating encoded chunks preserves
-    // the original bytes without allocating one large binary string.
     for (let offset = 0; offset < pending.content.length; offset += 49152)
       parts.push(
         btoa(
@@ -1355,6 +1249,7 @@ function exportDraft(doc: Document) {
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
+
 export function ArchivedIntentForm({
   controller,
   intent,
@@ -1791,6 +1686,7 @@ export function WorkspaceEditor({
   const [comparison, setComparison] = useState<ConflictSnapshot | null>(null);
   const [comparing, setComparing] = useState(false);
   const [compareError, setCompareError] = useState("");
+  const [fileDropActive, setFileDropActive] = useState(false);
   const compareSequence = useRef(0);
   useEffect(() => {
     compareSequence.current++;
@@ -1822,8 +1718,46 @@ export function WorkspaceEditor({
   );
   return (
     <section
-      className="workbench-editor"
+      className={
+        "workbench-editor" + (fileDropActive ? " file-drop-active" : "")
+      }
       aria-label="文件工作区"
+      onDragEnterCapture={(event) => {
+        if (
+          Array.from(event.dataTransfer.types).includes(
+            WORKSPACE_FILE_DRAG_TYPE,
+          )
+        )
+          setFileDropActive(true);
+      }}
+      onDragOverCapture={(event) => {
+        if (
+          !Array.from(event.dataTransfer.types).includes(
+            WORKSPACE_FILE_DRAG_TYPE,
+          )
+        )
+          return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "copy";
+        setFileDropActive(true);
+      }}
+      onDragLeaveCapture={(event) => {
+        if (
+          event.relatedTarget instanceof Node &&
+          event.currentTarget.contains(event.relatedTarget)
+        )
+          return;
+        setFileDropActive(false);
+      }}
+      onDropCapture={(event) => {
+        const path = event.dataTransfer.getData(WORKSPACE_FILE_DRAG_TYPE);
+        if (!path) return;
+        event.preventDefault();
+        event.stopPropagation();
+        setFileDropActive(false);
+        void controller.openFile(path);
+      }}
+      onDragEndCapture={() => setFileDropActive(false)}
       onKeyDownCapture={(event) => {
         if (
           doc &&
@@ -1858,7 +1792,9 @@ export function WorkspaceEditor({
             >
               <File size={14} />
               <span>{item.path.split("/").pop()}</span>
-              {item.text !== item.base && <i aria-label="未保存">*</i>}
+              {item.text !== item.base && (
+                <i className="workbench-unsaved-dot" aria-label="未保存" />
+              )}
             </button>
             <button
               className="workbench-tab-close"
@@ -1917,26 +1853,61 @@ export function WorkspaceEditor({
             </button>
           </div>
         )}
-        {doc && (
-          <button
-            className="workbench-tab-save"
-            aria-label={
-              doc.saving ? "保存中…" : doc.pending ? "确认并继续保存" : "保存"
-            }
-            title={doc.pending ? "确认并继续保存" : "保存 (Ctrl/⌘+S)"}
-            disabled={
-              doc.saving ||
-              controller.renaming ||
-              !!doc.warning ||
-              doc.conflict ||
-              !controller.fileReady
-            }
-            onClick={() => void controller.save(doc)}
-          >
-            <Save size={14} />
-          </button>
-        )}
         {layoutActions}
+      </div>
+      <div className="workbench-breadcrumbbar">
+        <div className="workbench-breadcrumbs" aria-label="文件路径">
+          {controller.workspace && (
+            <span title={controller.workspace.root_path}>
+              {controller.workspace.root_path
+                .split("/")
+                .filter(Boolean)
+                .slice(-1)[0] || "/"}
+            </span>
+          )}
+          {(doc?.path || preview?.path || "")
+            .split("/")
+            .filter(Boolean)
+            .map((part, index, parts) => (
+              <span
+                key={`${index}-${part}`}
+                className="workbench-breadcrumb-part"
+              >
+                <ChevronRight size={12} />
+                <b className={index === parts.length - 1 ? "current" : ""}>
+                  {part}
+                </b>
+              </span>
+            ))}
+        </div>
+        {doc && (
+          <div className="workbench-breadcrumb-actions">
+            <span className="workbench-save-state">
+              {doc.saving
+                ? "正在保存"
+                : doc.pending
+                  ? "保存待恢复"
+                  : doc.text !== doc.base
+                    ? "未保存"
+                    : "已保存"}
+            </span>
+            <button
+              className="icon-button"
+              aria-label="保存文件"
+              title="保存 (Ctrl/⌘+S)"
+              disabled={
+                doc.saving ||
+                controller.renaming ||
+                !!doc.warning ||
+                doc.conflict ||
+                !controller.fileReady
+              }
+              onClick={() => void controller.save(doc)}
+            >
+              <Save size={15} />
+            </button>
+          </div>
+        )}
       </div>
       {controller.error && (
         <div className="workbench-notice">
@@ -1952,30 +1923,6 @@ export function WorkspaceEditor({
           <button onClick={controller.forgetUnrestoredTabs}>
             移除未恢复的标签
           </button>
-        </div>
-      )}
-      {doc?.pending && (
-        <div className="workbench-notice">
-          保存结果待确认，本地草稿已保留。
-          <button
-            disabled={
-              doc.saving || controller.renaming || !controller.fileReady
-            }
-            onClick={() => void controller.checkPendingSave(doc)}
-          >
-            核对保存状态
-          </button>
-          {(doc.pendingState === "receiving" ||
-            doc.pendingState === "ready") && (
-            <button
-              disabled={
-                doc.saving || controller.renaming || !controller.fileReady
-              }
-              onClick={() => void controller.checkPendingSave(doc, true)}
-            >
-              取消未完成保存
-            </button>
-          )}
         </div>
       )}
       {doc?.conflict && (
@@ -2210,7 +2157,7 @@ export function CloseDocumentForm({
       </p>
       {doc.pending && (
         <div className="form-hint">
-          保存结果待确认，不能放弃该操作；可保留草稿并稍后核对。
+          上次保存会在连接恢复后自动继续；放弃修改已禁用，以免覆盖远端结果。
         </div>
       )}
       {doc.conflict && (
@@ -2646,78 +2593,6 @@ export function DeleteItemForm({
         )}
       </div>
     </div>
-  );
-}
-
-export function RenameItemForm({
-  controller,
-  source,
-  onCancel,
-  onRenamed,
-}: {
-  controller: WorkspaceController;
-  source: string;
-  onCancel: () => void;
-  onRenamed: () => void;
-}) {
-  const [name, setName] = useState(() => source.split("/").pop() || "");
-  const [target] = useState(() => ({
-    id: controller.workspace?.id || "",
-    revision: controller.workspace?.root_revision || 0,
-  }));
-  const [busy, setBusy] = useState(false),
-    [error, setError] = useState("");
-  return (
-    <form
-      onSubmit={async (e) => {
-        e.preventDefault();
-        if (busy) return;
-        setBusy(true);
-        setError("");
-        try {
-          await controller.renameItem(source, name, target.id, target.revision);
-          onRenamed();
-        } catch (e) {
-          setError((e as Error).message);
-        } finally {
-          setBusy(false);
-        }
-      }}
-    >
-      <div className="modal-symbol">
-        <Pencil size={24} />
-      </div>
-      <h2>重命名文件或文件夹</h2>
-      <p className="modal-description">当前路径：{source}</p>
-      <label>
-        新名称
-        <input
-          aria-label="新的文件名称"
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          autoFocus
-          maxLength={255}
-        />
-      </label>
-      {error && (
-        <div className="form-error" role="alert">
-          {error}。若结果尚未确认，可在文件树下方核对。
-        </div>
-      )}
-      <div className="form-actions">
-        <button
-          type="button"
-          className="secondary"
-          onClick={onCancel}
-          disabled={busy}
-        >
-          取消
-        </button>
-        <button className="primary" disabled={busy || !name}>
-          {busy ? "正在重命名…" : "重命名"}
-        </button>
-      </div>
-    </form>
   );
 }
 

@@ -11,6 +11,7 @@ import {
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import os from "node:os";
+import { reopenWorkspaceSession } from "./helpers/workspace";
 
 const root = process.env.WORKDECK_FILE_TEST_ROOT,
   nodeName = process.env.WORKDECK_TEST_NODE_NAME,
@@ -269,8 +270,7 @@ test("old operation journals are inspected without replay and removed only after
       },
     );
     await page.reload();
-    await page.getByRole("button", { name, exact: true }).click();
-    await page.getByRole("button", { name: "工作区模式" }).click();
+    await reopenWorkspaceSession(page, name);
     await expect(
       page
         .locator(".workbench-intents")
@@ -298,7 +298,7 @@ test("old operation journals are inspected without replay and removed only after
       .filter({ hasText: "旧目录的待确认操作" });
     await expect(archives).toContainText("delete-dir", { timeout: 20000 });
     if (direct)
-      await expect(page.locator(".workbench-route")).toContainText(
+      await expect(page.locator(".file-network summary")).toContainText(
         "WebRTC 直连",
         { timeout: 30000 },
       );
@@ -388,7 +388,7 @@ test("old operation journals are inspected without replay and removed only after
     await expect(saveDialog.getByRole("status")).toContainText("已完成");
     await saveDialog.getByRole("button", { name: "关闭", exact: true }).click();
     if (direct)
-      await expect(page.locator(".workbench-route")).toContainText(
+      await expect(page.locator(".file-network summary")).toContainText(
         "WebRTC 直连",
       );
     expect(readFileSync(path.join(second, "save.txt"), "utf8")).toBe(
@@ -400,7 +400,7 @@ test("old operation journals are inspected without replay and removed only after
     );
     expect(pane()).toBe(pid);
     await page.reload();
-    await page.getByRole("button", { name, exact: true }).click();
+    await reopenWorkspaceSession(page, name);
     const after = page
       .locator(".workbench-intents")
       .filter({ hasText: "旧目录的待确认操作" });

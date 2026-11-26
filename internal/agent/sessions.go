@@ -264,8 +264,9 @@ func (s *Sessions) Create(spec protocol.Session) (protocol.Session, error) {
 	}
 	// Every terminal owns a separate systemd unit, tmux server, and cgroup.
 	// Its lifecycle is independent of the network Agent service.
-	args := []string{"--unit=" + unitName(spec.ID), "--property=Type=forking", "--property=Restart=no", "--property=KillMode=control-group", "--property=TimeoutStopSec=8", "--setenv=COLORTERM=truecolor", "--setenv=LANG=C.UTF-8", "--setenv=HOME=" + account.HomeDir, "--setenv=USER=" + account.Username, "--setenv=LOGNAME=" + account.Username, s.tmux, "-L", socketName(spec.ID), "-f", filepath.Join(s.dir, "tmux.conf"), "new-session", "-d", "-s", "main", "-x", "100", "-y", "30", "-c", spec.Cwd, s.shell, "-l"}
+	args := []string{"--collect", "--unit=" + unitName(spec.ID), "--property=Type=forking", "--property=Restart=no", "--property=KillMode=control-group", "--property=TimeoutStopSec=8", "--setenv=COLORTERM=truecolor", "--setenv=LANG=C.UTF-8", "--setenv=HOME=" + account.HomeDir, "--setenv=USER=" + account.Username, "--setenv=LOGNAME=" + account.Username, s.tmux, "-L", socketName(spec.ID), "-f", filepath.Join(s.dir, "tmux.conf"), "new-session", "-d", "-s", "main", "-x", "100", "-y", "30", "-c", spec.Cwd, s.shell, "-l"}
 	if managed {
+		args = append([]string{"--property=RuntimeDirectory=" + unitName(spec.ID), "--property=RuntimeDirectoryMode=0700"}, args...)
 		self, e := os.Executable()
 		if e != nil {
 			return spec, e
@@ -297,41 +298,6 @@ func (s *Sessions) Create(spec protocol.Session) (protocol.Session, error) {
 		return spec, err
 	}
 	return spec, nil
-}
-func (s *Sessions) Close(id string) (protocol.Session, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if !validID(id) {
-		return protocol.Session{}, errors.New("invalid terminal ID")
-	}
-	t, err := s.read(id)
-	if errors.Is(err, os.ErrNotExist) {
-		t = protocol.Session{ID: id, State: "closed"}
-		return t, atomicJSON(s.path(id), t)
-	}
-	if err != nil {
-		return t, err
-	}
-	// Stop the unit, not just the shell: include its background descendants.
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	command, err := managerCommand(ctx, t, "systemctl", "stop", unitName(id)+".service")
-	if err != nil {
-		return t, err
-	}
-	out, stopErr := command.CombinedOutput()
-	if stopErr != nil {
-		if _, e := s.tmuxRun(id, "has-session", "-t", "main"); e == nil {
-			return t, fmt.Errorf("无法终止会话：%s", strings.TrimSpace(string(out)))
-		}
-	}
-	_ = os.Remove(managedPath(s.dir, id)) // Erase saved proxy credentials after explicit closure.
-	t.State = "closed"
-	t.Error = ""
-	if err = atomicJSON(s.path(id), t); err != nil {
-		return t, err
-	}
-	return t, nil
 }
 func (s *Sessions) AttachCommand(id string, readonly bool) (*exec.Cmd, error) {
 	if !validID(id) {

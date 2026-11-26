@@ -1,5 +1,5 @@
+import { cleanTerminalStorage } from "./services/terminal-cleanup";
 import { migrateBrowserState } from "./services/browser-migration";
-import { startTailnetProbe } from "./tailnet-probe";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
@@ -25,6 +25,7 @@ import {
   Settings2,
   ShieldCheck,
   TerminalSquare,
+  UserRound,
   X,
 } from "lucide-react";
 import "@xterm/xterm/css/xterm.css";
@@ -49,7 +50,6 @@ import {
   WorkspaceEditor,
   WorkspaceSidebar,
   CreateItemForm,
-  RenameItemForm,
   DeleteItemForm,
   SaveDeletedAsForm,
   DiscardDeletedDraftForm,
@@ -57,7 +57,6 @@ import {
   WorkspaceRootForm,
   ArchivedIntentForm,
   ArchivedSaveForm,
-  PendingWritesForm,
 } from "./features/workspace/workspace-view";
 import type { CreateIntent, DraftIdentity } from "./services/files/drafts";
 import {
@@ -94,7 +93,6 @@ type Modal =
   | "rename"
   | "terminate"
   | "file-create"
-  | "file-rename"
   | "file-delete"
   | "file-save-as"
   | "file-discard-draft"
@@ -102,7 +100,6 @@ type Modal =
   | "workspace-root"
   | "archived-intent"
   | "archived-save"
-  | "pending-writes"
   | null;
 function layoutNumber(key: string, fallback: number, min: number, max: number) {
   try {
@@ -279,15 +276,13 @@ function App() {
     [loading, setLoading] = useState(true);
   const [data, setData] = useState<Snapshot>({ nodes: [], terminals: [] });
   const [filter, setFilter] = useState("all"),
-    [query, setQuery] = useState(""),
-    [showEnded, setShowEnded] = useState(false);
+    [query, setQuery] = useState("");
   const [modal, setModal] = useState<Modal>(null),
     [active, setActive] = useState<string | null>(null),
     [tabs, setTabs] = useState<string[]>([]);
   const [modalParent, setModalParent] = useState<Modal>(null);
   const [rootModalBusy, setRootModalBusy] = useState(false);
   const [archiveModalBusy, setArchiveModalBusy] = useState(false);
-  const [pendingModalBusy, setPendingModalBusy] = useState(false);
   const [archivedIntent, setArchivedIntent] = useState<CreateIntent | null>(
     null,
   );
@@ -298,7 +293,6 @@ function App() {
   const [closeDocumentTarget, setCloseDocumentTarget] =
     useState<WorkspaceDocument | null>(null);
   const closeModal = () => {
-    if (modal === "pending-writes" && pendingModalBusy) return;
     if (modal === "workspace-root" && rootModalBusy) return;
     if (
       (modal === "archived-intent" || modal === "archived-save") &&
@@ -344,7 +338,6 @@ function App() {
     const keyboard = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
-        if (modal === "pending-writes" && pendingModalBusy) return;
         if (modal === "workspace-root" && rootModalBusy) return;
         if (
           (modal === "archived-intent" || modal === "archived-save") &&
@@ -390,7 +383,6 @@ function App() {
     closeDocumentTarget?.closing,
     rootModalBusy,
     archiveModalBusy,
-    pendingModalBusy,
   ]);
   const [mode, setMode] = useState<"terminal" | "workspace">(() => {
     try {
@@ -456,7 +448,6 @@ function App() {
       )
       ?.capabilities?.includes("workspace-archive-v1"),
   );
-  const [fileRenameTarget, setFileRenameTarget] = useState("");
   const [deletedSaveTarget, setDeletedSaveTarget] =
     useState<WorkspaceDocument | null>(null);
   const [fileDeleteTarget, setFileDeleteTarget] = useState<{
@@ -470,18 +461,18 @@ function App() {
     [toast, setToast] = useState(""),
     [refreshError, setRefreshError] = useState("");
   const notify = useCallback((s: string) => setToast(s), []);
+  const refreshSequence = useRef(0);
   const refresh = useCallback(async () => {
+    const sequence = ++refreshSequence.current;
     try {
-      setData(await api<Snapshot>("/state"));
+      const next = await api<Snapshot>("/state");
+      if(sequence!==refreshSequence.current) return;
+      setData(next);
       setRefreshError("");
     } catch (e) {
       setRefreshError((e as Error).message);
     }
   }, []);
-  useEffect(() => {
-    if (!user) return;
-    return startTailnetProbe();
-  }, [user]);
   useEffect(() => {
     api<User>("/me")
       .then((u) => {
@@ -510,6 +501,36 @@ function App() {
       events.close();
     };
   }, [user, refresh]);
+  const lifecycle = data.terminal_purge ? data.terminals.map(t => t.id).sort().join(",") : null;
+  const previousScopes = useRef(new Map<string,string>());
+  useEffect(() => {
+    if (!user || !data.terminal_purge) return;
+    if (workspace.workspace) previousScopes.current.set(workspace.workspace.terminal_id, workspace.workspace.id);
+    const live = new Set(data.terminals.map(t=>t.id));
+    for (const [id, workspace] of previousScopes.current) if (!live.has(id)) {
+      window.dispatchEvent(new CustomEvent("workdeck:workspace-erased",{detail:workspace}));
+      previousScopes.current.delete(id);
+    }
+    for(const t of data.terminals) if(t.workspace_id)previousScopes.current.set(t.id,t.workspace_id);
+    setTabs(tabs=>tabs.some(id=>!live.has(id)) ? tabs.filter(id=>live.has(id)) : tabs);
+    setActive(id=>id && !live.has(id) ? null : id);
+    setUnreadCodex(old=>Object.keys(old).some(id=>!live.has(id)) ? Object.fromEntries(Object.entries(old).filter(([id])=>live.has(id))) : old);
+  },[data,user,workspace.workspace]);
+  useEffect(() => {
+    if (!user || lifecycle === null) return;
+    const controller = new AbortController();
+    let busy = false;
+    const clean = async () => {
+      if (busy) return;
+      busy=true;
+      try {await cleanTerminalStorage(user.username,controller.signal)}
+      catch { /* Storage can be unavailable. Retry on the next sweep. */ }
+      finally {busy=false}
+    };
+    void clean();
+    const timer = window.setInterval(clean,60000);
+    return () => {controller.abort();clearInterval(timer)};
+  },[user,lifecycle]);
   const pendingTerminalLink = useRef(
     new URL(window.location.href).searchParams.get("terminal"),
   );
@@ -763,7 +784,7 @@ function App() {
   const revoke = async (n: Node) => {
     if (
       !confirm(
-        `撤销节点「${n.name}」的接入身份？已有任务仍会留在节点上，但将无法通过此平台连接。`,
+        `撤销节点「${n.name}」的 Workdeck 身份并关闭其终端？撤销后将清理该节点所有 Workdeck 终端的进程和工作区记录。离线节点会在 Agent 重新连接后执行清理。`,
       )
     )
       return;
@@ -771,7 +792,7 @@ function App() {
       await api("/nodes/" + n.id, { method: "DELETE" });
       setFilter("all");
       await refresh();
-      notify("节点接入身份已撤销");
+      notify("节点 Workdeck 身份已撤销");
     } catch (e) {
       notify((e as Error).message);
     }
@@ -801,7 +822,7 @@ function App() {
   const visible = data.terminals.filter(
     (t) =>
       (filter === "all" || t.node_id === filter) &&
-      (showEnded || t.state !== "closed") &&
+      t.state !== "closed" &&
       (
         t.name +
         " " +
@@ -821,6 +842,10 @@ function App() {
             sidebarCollapsed && mode === "workspace"
               ? "0px"
               : `min(${sidebarWidth}px, max(228px, calc(100vw - 340px)))`,
+          "--workbench-main-offset":
+            sidebarCollapsed && mode === "workspace"
+              ? "0px"
+              : `calc(min(${sidebarWidth}px, max(228px, calc(100vw - 340px))) + 48px)`,
           "--workbench-editor-height": `${editorHeight}%`,
         } as React.CSSProperties
       }
@@ -946,39 +971,61 @@ function App() {
           </div>
         </div>
         {mode === "workspace" && (
-          <WorkspaceSidebar
-            controller={workspace}
-            onConfirmRelayDownload={confirmRelayDownload}
-            supportsPending={
-              !!data.nodes
-                .find((n) => n.id === current?.node_id)
-                ?.capabilities?.includes("workspace-pending-v1")
-            }
-            onSwitchMode={() => void changeMode("terminal")}
-            onPendingWrites={() => setModal("pending-writes")}
-            onNewItem={() => setModal("file-create")}
-            onChangeRoot={() => setModal("workspace-root")}
-            onArchivedIntent={(intent) => {
-              setArchivedIntent(intent);
-              setModal("archived-intent");
-            }}
-            onArchivedSave={(identity, source) => {
-              setArchivedSave({ identity, source });
-              setModal("archived-save");
-            }}
-            onRename={(path) => {
-              setFileRenameTarget(path);
-              setModal("file-rename");
-            }}
-            onDelete={(path, directory, intent) => {
-              setFileDeleteTarget({ path, directory, intent });
-              setModal("file-delete");
-            }}
-            onSessions={() => setModal("sessions")}
-            onNodes={() => setModal("nodes")}
-            onAccount={() => setModal("account")}
-            onSettings={() => setModal("settings")}
-          />
+          <div className="workbench-shell">
+            <nav className="workbench-activitybar" aria-label="工作区导航">
+              <div className="workbench-activity-top">
+                <button
+                  className="active"
+                  aria-label="资源管理器"
+                  title="资源管理器"
+                  type="button"
+                >
+                  <Folder size={19} />
+                </button>
+              </div>
+              <div className="workbench-activity-bottom">
+                <button
+                  aria-label="账户管理"
+                  title="账户管理"
+                  type="button"
+                  onClick={() => setModal("account")}
+                >
+                  <UserRound size={18} />
+                </button>
+                <button
+                  aria-label="设置"
+                  title="设置"
+                  type="button"
+                  onClick={() => setModal("settings")}
+                >
+                  <Settings2 size={18} />
+                </button>
+              </div>
+            </nav>
+            <WorkspaceSidebar
+              controller={workspace}
+              node={data.nodes.find((n) => n.id === current?.node_id)}
+              terminal={current}
+              onConfirmRelayDownload={confirmRelayDownload}
+              onSwitchMode={() => void changeMode("terminal")}
+              onNewItem={() => setModal("file-create")}
+              onChangeRoot={() => setModal("workspace-root")}
+              onArchivedIntent={(intent) => {
+                setArchivedIntent(intent);
+                setModal("archived-intent");
+              }}
+              onArchivedSave={(identity, source) => {
+                setArchivedSave({ identity, source });
+                setModal("archived-save");
+              }}
+              onDelete={(path, directory, intent) => {
+                setFileDeleteTarget({ path, directory, intent });
+                setModal("file-delete");
+              }}
+              onSessions={() => setModal("sessions")}
+              onNodes={() => setModal("nodes")}
+            />
+          </div>
         )}
       </aside>
       {mode === "workspace" && !sidebarCollapsed && (
@@ -1226,7 +1273,9 @@ function App() {
                 >
                   重命名
                 </button>
-                <button onClick={() => void revoke(selected)}>撤销接入</button>
+                <button onClick={() => void revoke(selected)}>
+                  撤销节点身份
+                </button>
               </div>
             </div>
           )}
@@ -1245,14 +1294,7 @@ function App() {
                   placeholder="搜索终端或目录"
                 />
               </label>
-              <label className="checkbox">
-                <input
-                  type="checkbox"
-                  checked={showEnded}
-                  onChange={(e) => setShowEnded(e.target.checked)}
-                />
-                显示已结束
-              </label>
+
             </div>
           </div>
           {visible.length ? (
@@ -1622,57 +1664,57 @@ function App() {
           <section
             ref={modalElement}
             className={
-              "modal" + (modal === "create-codex" ? " modal-codex" : "")
+              "modal" +
+              (modal === "create-codex" ? " modal-codex" : "") +
+              (modal === "sessions" || modal === "nodes"
+                ? " modal-management"
+                : "")
             }
             role="dialog"
             aria-modal="true"
             aria-label={
-              modal === "pending-writes"
-                ? "节点待处理写入"
-                : modal === "sessions"
-                  ? "会话管理"
-                  : modal === "nodes"
-                    ? "节点管理"
-                    : modal === "account"
-                      ? "账户管理"
-                      : modal === "settings"
-                        ? "设置"
-                        : modal === "file-close"
-                          ? "关闭文件"
-                          : modal === "workspace-root"
-                            ? "更换工作区目录"
-                            : modal === "archived-intent"
-                              ? "核对旧目录操作"
-                              : modal === "archived-save"
-                                ? "核对旧目录保存"
-                                : modal === "file-create"
-                                  ? "新建文件或文件夹"
-                                  : modal === "file-discard-draft"
-                                    ? "移除本地草稿"
-                                    : modal === "file-save-as"
-                                      ? deletedSaveTarget?.unavailable
-                                        ? "另存不可访问的草稿"
-                                        : "另存已删除的草稿"
-                                      : modal === "file-delete"
-                                        ? "删除文件或文件夹"
-                                        : modal === "file-rename"
-                                          ? "重命名文件或文件夹"
-                                          : modal === "create-codex"
-                                            ? "新建 Codex"
-                                            : modal === "node-proxy"
-                                              ? "节点代理设置"
-                                              : modal === "create"
-                                                ? "新建终端"
-                                                : modal === "join"
-                                                  ? "接入节点"
-                                                  : modal === "rename"
-                                                    ? renameTarget?.kind ===
-                                                      "node"
-                                                      ? "重命名节点"
-                                                      : "重命名终端"
-                                                    : modal === "terminate"
-                                                      ? "终止终端"
-                                                      : "修改密码"
+              modal === "sessions"
+                ? "会话管理"
+                : modal === "nodes"
+                  ? "节点管理"
+                  : modal === "account"
+                    ? "账户管理"
+                    : modal === "settings"
+                      ? "设置"
+                      : modal === "file-close"
+                        ? "关闭文件"
+                        : modal === "workspace-root"
+                          ? "更换工作区目录"
+                          : modal === "archived-intent"
+                            ? "核对旧目录操作"
+                            : modal === "archived-save"
+                              ? "核对旧目录保存"
+                              : modal === "file-create"
+                                ? "新建文件或文件夹"
+                                : modal === "file-discard-draft"
+                                  ? "移除本地草稿"
+                                  : modal === "file-save-as"
+                                    ? deletedSaveTarget?.unavailable
+                                      ? "另存不可访问的草稿"
+                                      : "另存已删除的草稿"
+                                    : modal === "file-delete"
+                                      ? "删除文件或文件夹"
+                                      : modal === "create-codex"
+                                          ? "新建 Codex"
+                                          : modal === "node-proxy"
+                                            ? "节点代理设置"
+                                            : modal === "create"
+                                              ? "新建终端"
+                                              : modal === "join"
+                                                ? "接入节点"
+                                                : modal === "rename"
+                                                  ? renameTarget?.kind ===
+                                                    "node"
+                                                    ? "重命名节点"
+                                                    : "重命名终端"
+                                                  : modal === "terminate"
+                                                    ? "终止终端"
+                                                    : "修改密码"
             }
           >
             <button
@@ -1680,7 +1722,6 @@ function App() {
               aria-label="关闭对话框"
               disabled={
                 (modal === "workspace-root" && rootModalBusy) ||
-                (modal === "pending-writes" && pendingModalBusy) ||
                 ((modal === "archived-intent" || modal === "archived-save") &&
                   archiveModalBusy)
               }
@@ -1688,13 +1729,7 @@ function App() {
             >
               <X size={20} />
             </button>
-            {modal === "pending-writes" ? (
-              <PendingWritesForm
-                controller={workspace}
-                onClose={closeModal}
-                onBusy={setPendingModalBusy}
-              />
-            ) : modal === "archived-save" && archivedSave ? (
+            {modal === "archived-save" && archivedSave ? (
               <ArchivedSaveForm
                 controller={workspace}
                 identity={archivedSave.identity}
@@ -1813,16 +1848,6 @@ function App() {
                 existing={fileDeleteTarget.intent}
                 onClose={() => setModal(null)}
               />
-            ) : modal === "file-rename" ? (
-              <RenameItemForm
-                controller={workspace}
-                source={fileRenameTarget}
-                onCancel={() => setModal(null)}
-                onRenamed={() => {
-                  setModal(null);
-                  notify("重命名成功");
-                }}
-              />
             ) : modal === "file-create" ? (
               <CreateItemForm
                 controller={workspace}
@@ -1904,17 +1929,11 @@ function App() {
                   closeTab(terminal.id);
                   setData((previous) => ({
                     ...previous,
-                    terminals: previous.terminals.map((item) =>
-                      item.id === terminal.id ? terminal : item,
-                    ),
+                    terminals: previous.terminals.filter((item) => item.id !== terminal.id),
                   }));
                   closeModal();
                   setTerminationTarget(null);
-                  notify(
-                    terminal.state === "closed"
-                      ? "终端已终止"
-                      : "终止请求已保存，等待节点确认",
-                  );
+                  notify("终端已删除");
                   void refresh();
                 }}
               />

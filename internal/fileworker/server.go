@@ -231,6 +231,44 @@ func decode(raw json.RawMessage, value any) error {
 
 func (s *Server) dispatch(ctx context.Context, r request) (any, error) {
 	switch r.Method {
+	case "terminal.purge":
+		var p struct {
+			TerminalID string `json:"terminal_id"`
+		}
+		if err := decode(r.Params, &p); err != nil {
+			return nil, err
+		}
+		ids, err := s.engine.WorkspaceIDs(ctx, p.TerminalID)
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range ids {
+			s.mu.Lock()
+			for key, h := range s.readers {
+				if h.workspace == id {
+					h.reader.Close()
+					delete(s.readers, key)
+				}
+			}
+			for key, h := range s.watches {
+				if h.workspace == id {
+					h.watch.Close()
+					delete(s.watches, key)
+				}
+			}
+			for key, snapshot := range s.snapshots {
+				if snapshot.workspace == id {
+					s.snapshotBytes -= snapshot.size
+					delete(s.snapshots, key)
+				}
+			}
+			s.mu.Unlock()
+			if err = s.engine.PurgeWorkspace(ctx, id, p.TerminalID); err != nil {
+				return nil, err
+			}
+		}
+		remaining, err := s.engine.HasWorkspaces(ctx)
+		return map[string]bool{"idle": !remaining}, err
 	case "workspace.register":
 		var p files.Workspace
 		if err := decode(r.Params, &p); err != nil {

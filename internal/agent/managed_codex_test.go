@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 	"workdeck/internal/protocol"
 )
 
@@ -151,5 +152,34 @@ func TestManagedLaterConversationAfterCompletedGoal(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestSlowManagedResume(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		var req struct {
+			ID     int
+			Method string
+		}
+		if err = c.ReadJSON(&req); err != nil || req.Method != "thread/resume" {
+			t.Error("missing resume")
+			return
+		}
+		time.Sleep(5500 * time.Millisecond)
+		_ = c.WriteJSON(map[string]any{"id": req.ID, "result": map[string]any{}})
+	}))
+	defer server.Close()
+	c, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if err = (&codexRPC{ws: c}).resume(map[string]string{"threadId": "fixture"}, &struct{}{}); err != nil {
+		t.Fatal(err)
 	}
 }

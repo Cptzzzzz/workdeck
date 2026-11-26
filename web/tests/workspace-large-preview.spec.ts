@@ -106,11 +106,13 @@ test("large text preview reads bounded pages and preserves the terminal", async 
     await page.getByRole("button", { name, exact: true }).click();
     await page.getByRole("button", { name: "工作区模式" }).click();
     if (direct)
-      await expect(page.locator(".workbench-route")).toContainText(
+      await expect(page.locator(".file-network summary")).toContainText(
         "WebRTC 直连",
         { timeout: 30000 },
       );
-    await page.getByRole("button", { name: "large.txt", exact: true }).click();
+    await page
+      .getByRole("treeitem", { name: "large.txt", exact: true })
+      .click();
     await expect(page.getByText(/仅提供只读分段预览/)).toBeVisible();
     const body = page.locator(".large-text-content");
     await expect(body).toBeVisible();
@@ -141,7 +143,9 @@ test("large text preview reads bounded pages and preserves the terminal", async 
     await expect(page.locator(".monaco-editor .view-lines")).toContainText(
       "small replacement",
     );
-    await page.getByRole("button", { name: "binary.log", exact: true }).click();
+    await page
+      .getByRole("treeitem", { name: "binary.log", exact: true })
+      .click();
     await expect(
       page.locator(".large-text-preview").getByRole("alert"),
     ).toContainText("不是可预览的 UTF-8 文本");

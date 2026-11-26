@@ -97,6 +97,11 @@ func (a *Agent) findGoalTimes(id string, in *protocol.CodexObservation) (int64, 
 		}
 	}
 	dirs, _ := filepath.Glob(filepath.Join(os.TempDir(), "workdeck-codex-*"))
+	socketDir := filepath.Join("/run", "user", strconv.FormatUint(uid, 10), unitName(id))
+	if session.Scope == "system" {
+		socketDir = filepath.Join("/run", unitName(id))
+	}
+	dirs = append([]string{socketDir}, dirs...)
 	deadline := time.Now().Add(5 * time.Second)
 	for _, dir := range dirs {
 		if time.Now().After(deadline) {

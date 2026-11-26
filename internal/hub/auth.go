@@ -222,6 +222,10 @@ func signaturePayload(r *http.Request) string {
 	return r.Method + "\n" + r.URL.RequestURI() + "\n" + r.Header.Get("X-Workdeck-Time") + "\n" + r.Header.Get("X-Workdeck-Nonce")
 }
 func (h *Hub) agentIdentity(r *http.Request) (string, bool) {
+	return h.signedAgentIdentity(r, false)
+}
+
+func (h *Hub) signedAgentIdentity(r *http.Request, allowPendingCleanup bool) (string, bool) {
 	id := r.Header.Get("X-Workdeck-Node")
 	timestamp, err := strconv.ParseInt(r.Header.Get("X-Workdeck-Time"), 10, 64)
 	if err != nil || time.Now().Unix()-timestamp > 60 || timestamp-time.Now().Unix() > 60 {
@@ -232,7 +236,11 @@ func (h *Hub) agentIdentity(r *http.Request) (string, bool) {
 		return "", false
 	}
 	var key string
-	err = h.store.db.QueryRow("SELECT public_key FROM nodes WHERE id=? AND revoked=0", id).Scan(&key)
+	query := "SELECT public_key FROM nodes WHERE id=? AND revoked=0"
+	if allowPendingCleanup {
+		query = "SELECT public_key FROM nodes WHERE id=? AND (revoked=0 OR EXISTS(SELECT 1 FROM terminal_cleanup WHERE node_id=nodes.id))"
+	}
+	err = h.store.db.QueryRow(query, id).Scan(&key)
 	if err != nil {
 		return "", false
 	}

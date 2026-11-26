@@ -72,6 +72,10 @@ type codexRPC struct {
 }
 
 func connectCodex(path string) (*codexRPC, error) {
+	return initializeCodex(path, 5*time.Second)
+}
+
+func initializeCodex(path string, wait time.Duration) (*codexRPC, error) {
 	d := websocket.Dialer{HandshakeTimeout: 3 * time.Second, NetDialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "unix", path)
 	}}
@@ -81,8 +85,9 @@ func connectCodex(path string) (*codexRPC, error) {
 	}
 	r := &codexRPC{ws: w}
 	var initialized json.RawMessage
-	e = r.call("initialize", map[string]any{"clientInfo": map[string]string{"name": "workdeck_observer", "version": "1"}, "capabilities": map[string]bool{"experimentalApi": true}}, &initialized)
+	e = r.callWithin(wait, "initialize", map[string]any{"clientInfo": map[string]string{"name": "workdeck_observer", "version": "1"}, "capabilities": map[string]bool{"experimentalApi": true}}, &initialized)
 	if e == nil {
+		w.SetWriteDeadline(time.Now().Add(3 * time.Second))
 		e = w.WriteJSON(map[string]any{"method": "initialized"})
 	}
 	if e != nil {
@@ -92,10 +97,18 @@ func connectCodex(path string) (*codexRPC, error) {
 	return r, nil
 }
 func (r *codexRPC) call(method string, params, result any) error {
+	return r.callWithin(5*time.Second, method, params, result)
+}
+
+func (r *codexRPC) resume(params, result any) error {
+	return r.callWithin(2*time.Minute, "thread/resume", params, result)
+}
+
+func (r *codexRPC) callWithin(wait time.Duration, method string, params, result any) error {
 	r.next++
 	id := r.next
 	r.ws.SetWriteDeadline(time.Now().Add(3 * time.Second))
-	r.ws.SetReadDeadline(time.Now().Add(5 * time.Second))
+	r.ws.SetReadDeadline(time.Now().Add(wait))
 	r.ws.SetReadLimit(4 << 20)
 	if e := r.ws.WriteJSON(map[string]any{"id": id, "method": method, "params": params}); e != nil {
 		return e
@@ -156,12 +169,17 @@ func ManagedCodex(dir, id string) (result error) {
 	if e != nil {
 		return e
 	}
-	runtime, e := os.MkdirTemp("", "workdeck-codex-")
+	runtime := filepath.Join(dir, "codex-runtime", id)
+	e = os.MkdirAll(runtime, 0700)
 	if e != nil {
 		return e
 	}
 	defer os.RemoveAll(runtime)
-	path := filepath.Join(runtime, "rpc.sock")
+	socketDir := os.Getenv("RUNTIME_DIRECTORY")
+	if socketDir == "" {
+		socketDir = runtime
+	}
+	path := filepath.Join(socketDir, "rpc.sock")
 	log, e := os.OpenFile(filepath.Join(runtime, "backend.log"), os.O_CREATE|os.O_WRONLY, 0600)
 	if e != nil {
 		return e
@@ -185,13 +203,14 @@ func ManagedCodex(dir, id string) (result error) {
 		}
 	}()
 	var seed *codexRPC
-	for n := 0; n < 100; n++ {
+	deadline := time.Now().Add(45 * time.Second)
+	for time.Now().Before(deadline) {
 		select {
 		case <-done:
 			return errors.New("Codex 后端提前退出，请检查节点 Codex 配置")
 		default:
 		}
-		seed, e = connectCodex(path)
+		seed, e = initializeCodex(path, time.Until(deadline))
 		if e == nil {
 			break
 		}
@@ -210,11 +229,16 @@ func ManagedCodex(dir, id string) (result error) {
 		if launch.Options.Effort != "" {
 			params["config"] = map[string]string{"model_reasoning_effort": launch.Options.Effort}
 		}
-		var resumed json.RawMessage
-		e = seed.call("thread/resume", params, &resumed)
+		fmt.Fprintln(os.Stderr, "正在恢复 Codex 对话…")
+		var resumed struct{}
+		e = seed.resume(params, &resumed)
 		if e != nil {
 			seed.ws.Close()
-			return e
+			var timeout net.Error
+			if errors.As(e, &timeout) && timeout.Timeout() {
+				return errors.New("恢复 Codex 历史对话超时（已等待 2 分钟）")
+			}
+			return fmt.Errorf("恢复 Codex 历史对话失败：%w", e)
 		}
 	}
 	seed.ws.Close()

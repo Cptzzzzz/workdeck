@@ -121,3 +121,113 @@ export async function downloadFile(
     await client.closeRead(read.id).catch(() => {});
   }
 }
+
+// Request one save destination while the original click still has user
+// activation. ZIP members keep their workspace-relative paths.
+export async function downloadArchive(
+  client: FileClient,
+  paths: string[],
+  signal: AbortSignal,
+  progress: (index: number, path: string, done: number, total: number) => void,
+) {
+  for (const path of paths) {
+    if (
+      /^[A-Za-z]:|[\\\x00-\x1f]/.test(path) ||
+      path.split("/").some((part) => !part || part === "." || part === "..")
+    )
+      throw new Error(`无法将路径加入 ZIP：${path}`);
+  }
+  const name =
+    (client.workspace.root_path.split("/").filter(Boolean).pop() ||
+      "workspace") + ".zip";
+  const picker = (window as Window & { showSaveFilePicker?: Picker })
+    .showSaveFilePicker;
+  const handle = picker
+    ? await picker.call(window, { suggestedName: name })
+    : undefined;
+  checkTransferAbort(signal);
+  const { makeZip } = await import("client-zip");
+  let activeRead: string | undefined;
+  async function* entries() {
+    for (const [index, path] of paths.entries()) {
+      checkTransferAbort(signal);
+      try {
+        const read = await client.openRead(path);
+        activeRead = read.id;
+        const size = read.entry.size;
+        if (!Number.isSafeInteger(size) || size < 0)
+          throw new Error("文件大小无效");
+        progress(index + 1, path, 0, size);
+        async function* chunks() {
+          try {
+            for (let offset = 0; offset < size; ) {
+              checkTransferAbort(signal);
+              const bytes = await client.readChunk(
+                read.id,
+                offset,
+                Math.min(MAX_CHUNK, size - offset),
+                signal,
+              );
+              if (!bytes.length || offset + bytes.length > size)
+                throw new Error("文件大小已改变");
+              offset += bytes.length;
+              progress(index + 1, path, offset, size);
+              yield bytes;
+            }
+          } catch (error) {
+            checkTransferAbort(signal);
+            throw new Error(`${path}：${(error as Error).message}`);
+          }
+        }
+        yield {
+          name: path,
+          input: chunks(),
+          size,
+          lastModified: read.entry.modified,
+        };
+        await client.closeRead(read.id);
+        activeRead = undefined;
+      } catch (error) {
+        checkTransferAbort(signal);
+        throw new Error(`${path}：${(error as Error).message}`);
+      }
+    }
+  }
+  let writable: Writable | undefined;
+  try {
+    if (handle) writable = await handle.createWritable();
+    checkTransferAbort(signal);
+    const stream = makeZip(entries());
+    if (writable) {
+      const reader = stream.getReader();
+      try {
+        for (;;) {
+          checkTransferAbort(signal);
+          const next = await reader.read();
+          if (next.done) break;
+          await writable.write(next.value);
+        }
+        checkTransferAbort(signal);
+        await writable.close();
+        writable = undefined;
+      } finally {
+        await reader.cancel().catch(() => {});
+        reader.releaseLock();
+      }
+    } else {
+      const blob = await new Response(stream, {
+        headers: { "Content-Type": "application/zip" },
+      }).blob();
+      checkTransferAbort(signal);
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = name;
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 60000);
+    }
+  } finally {
+    if (writable) await writable.abort().catch(() => {});
+    if (activeRead) await client.closeRead(activeRead).catch(() => {});
+  }
+}

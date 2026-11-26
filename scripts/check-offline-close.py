@@ -54,10 +54,10 @@ try:
     subprocess.run(['systemctl','--user','stop','workdeck-agent.service'],check=True)
     wait_for(lambda: not next(n for n in api('/state')['nodes'] if n['id']==node['id'])['online'])
     state=api('/terminals/'+terminal['id'],{},'DELETE')
-    assert state['desired_state']=='closed' and state['state']=='running',state
+    assert state['deleted'] and all(t['id']!=terminal['id'] for t in api('/state')['terminals'])
     assert subprocess.run(['systemctl','--user','is-active','--quiet',unit]).returncode==0
     subprocess.run(['systemctl','--user','start','workdeck-agent.service'],check=True)
-    wait_for(lambda: next(t for t in api('/state')['terminals'] if t['id']==terminal['id'])['state']=='closed')
+    wait_for(lambda: subprocess.run(['systemctl','--user','is-active','--quiet',unit]).returncode!=0)
     assert subprocess.run(['systemctl','--user','is-active','--quiet',unit]).returncode!=0
     completed=True
     print('PASS: offline termination persisted, live process continued while disconnected, and termination reconciled after reconnect')

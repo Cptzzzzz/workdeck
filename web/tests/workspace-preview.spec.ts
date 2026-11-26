@@ -8,6 +8,7 @@ import {
 } from "node:fs";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
+import { reopenWorkspaceSession } from "./helpers/workspace";
 const root = process.env.WORKDECK_FILE_TEST_ROOT,
   nodeName = process.env.WORKDECK_TEST_NODE_NAME,
   testURL = process.env.WORKDECK_TEST_URL || "";
@@ -171,9 +172,8 @@ test("safe Markdown, images and PDF use the workspace connection", async ({
       ).trim();
     const pid = pane();
     await page.reload();
-    await page.getByRole("button", { name, exact: true }).click();
-    await page.getByRole("button", { name: "工作区模式" }).click();
-    await page.getByRole("button", { name: "guide.md", exact: true }).click();
+    await reopenWorkspaceSession(page, name);
+    await page.getByRole("treeitem", { name: "guide.md", exact: true }).click();
     await expect(page.locator(".monaco-editor")).toBeVisible();
     await page.getByRole("button", { name: "预览", exact: true }).click();
     await expect(page.getByRole("heading", { name: "安全文档" })).toBeVisible();
@@ -210,13 +210,21 @@ test("safe Markdown, images and PDF use the workspace connection", async ({
       .locator(".workbench-tabs .workbench-tab-select")
       .filter({ hasText: "guide.md" })
       .click();
-    await page.getByRole("button", { name: "pixel.png", exact: true }).click();
+    await page
+      .getByRole("treeitem", { name: "pixel.png", exact: true })
+      .click();
     const standalone = page.getByRole("img", { name: "pixel.png" });
     await expect(standalone).toBeVisible();
     await page.getByRole("button", { name: "放大图片" }).click();
     await expect(page.getByText("125%", { exact: true })).toBeVisible();
+    await page.evaluate(() => {
+      Object.defineProperty(window, "devicePixelRatio", {
+        configurable: true,
+        value: 2,
+      });
+    });
     await page
-      .getByRole("button", { name: "document.pdf", exact: true })
+      .getByRole("treeitem", { name: "document.pdf", exact: true })
       .click();
     await expect(page.getByText("1 / 2", { exact: true })).toBeVisible();
     await expect
@@ -224,7 +232,20 @@ test("safe Markdown, images and PDF use the workspace connection", async ({
         page.getByLabel("PDF 页面").evaluate((c: HTMLCanvasElement) => c.width),
       )
       .toBeGreaterThan(100);
-    await page.getByRole("button", { name: "下一页" }).click();
+    await expect
+      .poll(() =>
+        page
+          .getByLabel("PDF 页面")
+          .evaluate(
+            (c: HTMLCanvasElement) => c.width / c.getBoundingClientRect().width,
+          ),
+      )
+      .toBeGreaterThan(1.8);
+    const pdfViewport = page.locator(".pdf-viewport");
+    await pdfViewport.evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+      el.dispatchEvent(new Event("scroll"));
+    });
     await expect(page.getByText("2 / 2", { exact: true })).toBeVisible();
     await page.getByRole("button", { name: "放大 PDF" }).click();
     await page.getByRole("button", { name: "放大 PDF" }).click();
@@ -233,14 +254,13 @@ test("safe Markdown, images and PDF use the workspace connection", async ({
       path: "../test-results/workspace-pdf-preview.png",
     });
     expect(fileBytes).toBeLessThan(fixturePDF().length / 2);
-    const pdfViewport = page.locator(".pdf-viewport");
     await expect
       .poll(() =>
         pdfViewport.evaluate((el) => el.scrollHeight - el.clientHeight),
       )
       .toBeGreaterThan(50);
     await pdfViewport.evaluate((el) => {
-      el.scrollTop = 50;
+      el.scrollTop = el.scrollHeight;
       el.dispatchEvent(new Event("scroll"));
     });
     await expect
@@ -263,8 +283,7 @@ test("safe Markdown, images and PDF use the workspace connection", async ({
       .poll(() => page.evaluate(() => (window as any).previewRevokes))
       .toBeGreaterThan(0);
     await page.reload();
-    await page.getByRole("button", { name, exact: true }).click();
-    await page.getByRole("button", { name: "工作区模式" }).click();
+    await reopenWorkspaceSession(page, name);
     await expect(
       page.locator(".workbench-tab.active .workbench-tab-select"),
     ).toHaveAttribute("title", "document.pdf");
@@ -273,7 +292,7 @@ test("safe Markdown, images and PDF use the workspace connection", async ({
     await expect
       .poll(() => pdfViewport.evaluate((el) => el.scrollTop))
       .toBeGreaterThan(0);
-    await page.getByRole("button", { name: "long.txt", exact: true }).click();
+    await page.getByRole("treeitem", { name: "long.txt", exact: true }).click();
     const input = page.locator(".monaco-editor textarea.inputarea");
     await input.focus();
     await page.keyboard.press("ControlOrMeta+End");
@@ -300,8 +319,7 @@ test("safe Markdown, images and PDF use the workspace connection", async ({
       .poll(() => readFileSync(path.join(dir, "long.txt"), "utf8"))
       .toContain("MARKline-160");
     await page.reload();
-    await page.getByRole("button", { name, exact: true }).click();
-    await page.getByRole("button", { name: "工作区模式" }).click();
+    await reopenWorkspaceSession(page, name);
     await expect(
       page.locator(".workbench-tab.active .workbench-tab-select"),
     ).toHaveAttribute("title", "long.txt");
@@ -317,14 +335,12 @@ test("safe Markdown, images and PDF use the workspace connection", async ({
     const longContent = readFileSync(path.join(dir, "long.txt"), "utf8");
     rmSync(path.join(dir, "long.txt"));
     await page.reload();
-    await page.getByRole("button", { name, exact: true }).click();
-    await page.getByRole("button", { name: "工作区模式" }).click();
+    await reopenWorkspaceSession(page, name);
     await expect(
       page.getByText("以下文件标签暂时无法恢复：", { exact: false }),
     ).toContainText("long.txt");
     await page.reload();
-    await page.getByRole("button", { name, exact: true }).click();
-    await page.getByRole("button", { name: "工作区模式" }).click();
+    await reopenWorkspaceSession(page, name);
     await expect(
       page.getByText("以下文件标签暂时无法恢复：", { exact: false }),
     ).toContainText("long.txt");
@@ -338,23 +354,20 @@ test("safe Markdown, images and PDF use the workspace connection", async ({
     );
     rmSync(path.join(dir, "long.txt"));
     await page.reload();
-    await page.getByRole("button", { name, exact: true }).click();
-    await page.getByRole("button", { name: "工作区模式" }).click();
+    await reopenWorkspaceSession(page, name);
     await expect(
       page.getByText("以下文件标签暂时无法恢复：", { exact: false }),
     ).toContainText("long.txt");
     await page.getByRole("button", { name: "移除未恢复的标签" }).click();
     await page.reload();
-    await page.getByRole("button", { name, exact: true }).click();
-    await page.getByRole("button", { name: "工作区模式" }).click();
+    await reopenWorkspaceSession(page, name);
     await expect(
       page.getByText("以下文件标签暂时无法恢复：", { exact: false }),
     ).toHaveCount(0);
     await page.locator('.workbench-tab-select[title="guide.md"]').click();
     await page.evaluate(() => sessionStorage.setItem("test-delay-guide", "1"));
     await page.reload();
-    await page.getByRole("button", { name, exact: true }).click();
-    await page.getByRole("button", { name: "工作区模式" }).click();
+    await reopenWorkspaceSession(page, name);
     await expect
       .poll(() => page.evaluate(() => !!(window as any).__restoreDelayed))
       .toBe(true);
@@ -362,9 +375,22 @@ test("safe Markdown, images and PDF use the workspace connection", async ({
     await expect(
       page.locator(".workbench-tab.active .workbench-tab-select"),
     ).toHaveAttribute("title", "pixel.png");
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          Object.entries(sessionStorage).some(([key, value]) => {
+            if (!key.startsWith("workdeck-view:")) return false;
+            try {
+              return JSON.parse(value).selected === "pixel.png";
+            } catch {
+              return false;
+            }
+          }),
+        ),
+      )
+      .toBe(true);
     await page.reload();
-    await page.getByRole("button", { name, exact: true }).click();
-    await page.getByRole("button", { name: "工作区模式" }).click();
+    await reopenWorkspaceSession(page, name);
     await expect(
       page.locator('.workbench-tab-select[title="guide.md"]'),
     ).toBeVisible();

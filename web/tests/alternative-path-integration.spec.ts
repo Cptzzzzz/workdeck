@@ -11,71 +11,34 @@ test.skip(
   "requires an isolated reachable node",
 );
 
-test("a faster independent candidate is promoted without replacing the terminal", async ({
+test("native WebRTC retries a failed first candidate without replacing the terminal", async ({
   page,
 }) => {
-  const mode =
-    process.env.WORKDECK_TEST_ALT_MODE === "tailnet" ? "tailnet" : "native";
-  const fromDirect = process.env.WORKDECK_TEST_ALT_FROM_DIRECT === "1";
   await page.addInitScript(delayRelayProbesForDirectTest);
-  await page.addInitScript(
-    ({ mode, fromDirect }) => {
-      const Native = window.RTCPeerConnection;
-      let count = 0;
-      window.RTCPeerConnection = class extends Native {
-        private readonly primary = ++count === 1;
-        constructor(config?: RTCConfiguration) {
-          super(config);
-          ((window as any).__pathPeers ||= []).push(this);
-        }
-        async getStats(
-          selector?: MediaStreamTrack | null,
-        ): Promise<RTCStatsReport> {
-          const original = await super.getStats(selector);
-          if (!this.primary) return original;
-          const stats = new Map(
-            Array.from(original.entries()).map(([k, v]) => [k, { ...v }]),
-          );
-          for (const value of stats.values()) {
-            if (value.type === "transport" && value.selectedCandidatePairId) {
-              const pair = stats.get(value.selectedCandidatePairId);
-              const remote = pair && stats.get(pair.remoteCandidateId);
-              if (remote)
-                remote.address =
-                  mode === "native" ? "100.64.0.1" : "192.168.1.1";
-            }
-          }
-          return stats as unknown as RTCStatsReport;
-        }
-        createDataChannel(
-          label: string,
-          options?: RTCDataChannelInit,
-        ): RTCDataChannel {
-          const channel = super.createDataChannel(label, options);
-          if (this.primary && label === "workdeck") {
-            const send = channel.send.bind(channel);
-            channel.send = ((data: any) => {
-              let probe = false;
-              try {
-                probe =
-                  typeof data === "string" && JSON.parse(data).type === "probe";
-              } catch {}
-              if (probe)
-                setTimeout(
-                  () => {
-                    if (channel.readyState === "open") send(data);
-                  },
-                  fromDirect ? 12 : 150,
-                );
-              else send(data);
-            }) as typeof channel.send;
-          }
-          return channel;
-        }
-      };
-    },
-    { mode, fromDirect },
-  );
+  await page.addInitScript(() => {
+    const Native = window.RTCPeerConnection;
+    let count = 0;
+    window.RTCPeerConnection = class extends Native {
+      private readonly primary = ++count === 1;
+      constructor(config?: RTCConfiguration) {
+        super(config);
+        ((window as any).__pathPeers ||= []).push(this);
+      }
+      async getStats(
+        selector?: MediaStreamTrack | null,
+      ): Promise<RTCStatsReport> {
+        const result = await super.getStats(selector);
+        if (!this.primary) return result;
+        // Make the first peer unsuitable for direct transfer. The next ICE
+        // negotiation must recover on the existing terminal attachment.
+        const stats = new Map(result);
+        for (const [id, value] of stats)
+          if (value.type === "remote-candidate")
+            stats.set(id, { ...value, candidateType: "relay" });
+        return stats as unknown as RTCStatsReport;
+      }
+    };
+  });
   const seen: string[] = [];
   let readyCount = 0;
   page.on("websocket", (ws) => {
@@ -116,10 +79,8 @@ test("a faster independent candidate is promoted without replacing the terminal"
   try {
     await expect(page.locator(".terminal-state")).toContainText("控制中");
     await expect
-      .poll(() => seen.includes("rtc-path-offer:" + mode), { timeout: 30000 })
+      .poll(() => seen.includes("rtc-path-offer:native"), { timeout: 30000 })
       .toBe(true);
-    if (fromDirect)
-      await expect.poll(() => seen.includes("route-request:direct")).toBe(true);
     await expect
       .poll(() => seen.includes("rtc-path-promote"), { timeout: 35000 })
       .toBe(true);

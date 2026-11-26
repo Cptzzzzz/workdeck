@@ -502,3 +502,34 @@ func TestIncompleteHistoryFromInterruptedSaveIsReplaced(t *testing.T) {
 		t.Fatalf("history %q, %v", b, err)
 	}
 }
+
+func TestPurgeRemovesOnlyWorkspaceOwnedData(t *testing.T) {
+	f := setupFiles(t)
+	ctx := context.Background()
+	if err := os.WriteFile(filepath.Join(f.root, "file"), []byte("original"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	id, _ := f.stage(t, "file", []byte("saved"), false)
+	if _, err := f.e.Commit(ctx, f.w.ID, 1, id); err != nil {
+		t.Fatal(err)
+	}
+	pending, _ := f.stage(t, "newfile", []byte("pending"), true)
+	other, err := f.e.RegisterWorkspace(ctx, Workspace{ID: NewID(time.Now()), TerminalID: NewID(time.Now()), Root: f.root, Revision: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = f.e.PurgeWorkspace(ctx, f.w.ID, f.w.TerminalID); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{filepath.Join(f.e.dir, "history", id+".bak"), filepath.Join(f.root, ".workdeck-write-"+pending)} {
+		if _, err = os.Stat(p); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("retained", p, err)
+		}
+	}
+	if b, err := os.ReadFile(filepath.Join(f.root, "file")); err != nil || string(b) != "saved" {
+		t.Fatal("project file changed")
+	}
+	if _, err = f.e.WorkspaceIdentity(ctx, other.ID, other.TerminalID); err != nil {
+		t.Fatal("another workspace changed", err)
+	}
+}

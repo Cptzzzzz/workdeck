@@ -60,6 +60,7 @@ func (p *filePeer) offer(id, sdp string) {
 }
 func (p *filePeer) answer(id, sdp string) error {
 	settings := webrtc.SettingEngine{}
+	settings.SetInterfaceFilter(nativeICEInterface)
 	settings.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4, webrtc.NetworkTypeUDP6})
 	settings.SetSCTPMaxMessageSize(65536)
 	settings.SetSCTPMaxReceiveBufferSize(1 << 20)

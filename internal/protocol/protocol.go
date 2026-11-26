@@ -111,7 +111,6 @@ type Message struct {
 	ErrorCode       string            `json:"error_code,omitempty"`
 	Prepared        bool              `json:"prepared,omitempty"`
 	WarmConnections int               `json:"warm_connections,omitempty"`
-	TailnetHost     string            `json:"tailnet_host,omitempty"`
 }
 
 type ICECandidate struct {

@@ -102,7 +102,7 @@ test("automatic save is opt-in and stops on external conflict", async ({
     await page.getByRole("button", { name, exact: true }).click();
     await page.getByRole("button", { name: "工作区模式" }).click();
     await page
-      .getByRole("button", { name: "example.txt", exact: true })
+      .getByRole("treeitem", { name: "example.txt", exact: true })
       .click();
     const editor = page.locator(".monaco-editor textarea.inputarea");
     await expect(editor).toBeAttached();
@@ -125,7 +125,7 @@ test("automatic save is opt-in and stops on external conflict", async ({
       (window as any).__delayNextCommit = true;
     });
     await replace("first snapshot\n");
-    await expect(page.getByRole("button", { name: "保存中…" })).toBeVisible();
+    await expect(page.locator(".workbench-save-state")).toHaveText("正在保存");
     await replace("newer edit\n");
     await expect
       .poll(() => readFileSync(file, "utf8"), { timeout: 15000 })

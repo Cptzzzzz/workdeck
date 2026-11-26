@@ -14,8 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
-	"strconv"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -27,7 +26,6 @@ import (
 
 type Config struct {
 	Addr, PublicURL, DataDir, AssetsDir, AdminUser, PasswordFile, TrustedProxyCIDR string
-	TailnetProbeURL, TailnetProbeSecretFile                                        string
 	LegacyOrigin                                                                   string
 	SessionTTL                                                                     time.Duration
 }
@@ -66,7 +64,7 @@ type Hub struct {
 	store               *Store
 	mu                  sync.Mutex
 	authMu              sync.Mutex
-	nodeMu              sync.Mutex
+	nodeMu              sync.RWMutex
 	agents              map[string]*agentConn
 	requests            map[string]waiter
 	pending             map[string]*pending
@@ -79,17 +77,13 @@ type Hub struct {
 	feishuMu            sync.Mutex
 	feishuHTTP          *http.Client
 	feishuToken         feishuTokenCache
+	cleanupRunning      map[string]bool
 	workspaceRecovering map[string]bool
 	fileTickets         map[string]*fileBrowserTicket
 	downloadResumes     map[string]*fileBrowserTicket
 	filePending         map[string]*fileAgentTicket
 	fileConnections     map[string]*fileConnection
 	stateSubscribers    map[chan struct{}]struct{}
-	tailProbeSecret     []byte
-	tailProbeOrigin     string
-	tailChallenges      map[string]tailChallenge
-	tailBindings        map[string]tailBinding
-	tailTraceLast       time.Time
 	migrationMu         sync.Mutex
 	migrationTickets    map[string]migrationTicket
 }
@@ -117,33 +111,12 @@ func New(cfg Config) (*Hub, error) {
 	if !strings.HasPrefix(cfg.PublicURL, "https://") && !strings.HasPrefix(cfg.PublicURL, "http://127.0.0.1:") && !strings.HasPrefix(cfg.PublicURL, "http://localhost:") {
 		return nil, errors.New("public URL must use HTTPS (HTTP allowed only for localhost development)")
 	}
-	var probeSecret []byte
-	var probeOrigin string
-	if cfg.TailnetProbeURL != "" || cfg.TailnetProbeSecretFile != "" {
-		if cfg.TailnetProbeURL == "" || cfg.TailnetProbeSecretFile == "" {
-			return nil, errors.New("Tailnet probe URL and secret file must be configured together")
-		}
-		u, err := url.Parse(cfg.TailnetProbeURL)
-		if err != nil || u.Scheme != "https" || len(u.Hostname()) > 253 || !regexp.MustCompile(`^[A-Za-z0-9.-]+$`).MatchString(u.Hostname()) || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Path != "/probe" {
-			return nil, errors.New("Tailnet probe must be an HTTPS URL ending in /probe")
-		}
-		if p := u.Port(); p != "" {
-			if n, e := strconv.ParseUint(p, 10, 16); e != nil || n == 0 {
-				return nil, errors.New("invalid Tailnet probe port")
-			}
-		}
-		probeOrigin = u.Scheme + "://" + u.Host
-		probeSecret, err = os.ReadFile(cfg.TailnetProbeSecretFile)
-		if err != nil || len(probeSecret) < 32 || len(probeSecret) > 4096 {
-			return nil, errors.New("Tailnet probe secret file must contain 32–4096 bytes")
-		}
-	}
 	s, err := OpenStore(cfg.DataDir, cfg.AdminUser, cfg.PasswordFile)
 	if err != nil {
 		return nil, err
 	}
 	dummy, _ := hashPassword(randomID())
-	return &Hub{cfg: cfg, store: s, agents: map[string]*agentConn{}, requests: map[string]waiter{}, pending: map[string]*pending{}, attachments: map[string]*attachment{}, controllers: map[string]string{}, attempts: map[string]attempt{}, nonces: map[string]time.Time{}, dummyHash: dummy, tailProbeSecret: probeSecret, tailProbeOrigin: probeOrigin, tailChallenges: map[string]tailChallenge{}, tailBindings: map[string]tailBinding{}, migrationTickets: map[string]migrationTicket{}}, nil
+	return &Hub{cfg: cfg, store: s, agents: map[string]*agentConn{}, requests: map[string]waiter{}, pending: map[string]*pending{}, attachments: map[string]*attachment{}, controllers: map[string]string{}, attempts: map[string]attempt{}, nonces: map[string]time.Time{}, dummyHash: dummy, migrationTickets: map[string]migrationTicket{}}, nil
 }
 func (h *Hub) Handler() http.Handler {
 	m := http.NewServeMux()
@@ -166,10 +139,6 @@ func (h *Hub) Handler() http.Handler {
 	m.HandleFunc("GET /api/me", h.protected(func(w http.ResponseWriter, r *http.Request, l login) {
 		respond(w, 200, map[string]string{"username": l.Username, "csrf": l.CSRF})
 	}))
-	m.HandleFunc("POST /api/tailnet/probe", h.protected(h.startTailProbe))
-	m.HandleFunc("POST /api/tailnet/probe/complete", h.protected(h.completeTailProbe))
-	m.HandleFunc("GET /api/tailnet/diagnostic", h.protected(h.tailnetDiagnosticConfig))
-	m.HandleFunc("POST /api/tailnet/diagnostic", h.protected(h.recordTailnetDiagnostic))
 	m.HandleFunc("POST /api/account/password", h.protected(h.changePassword))
 	m.HandleFunc("GET /api/integrations/feishu", h.protected(h.feishuSettings))
 	m.HandleFunc("PUT /api/integrations/feishu", h.protected(h.feishuSettings))
@@ -214,15 +183,11 @@ func (h *Hub) Handler() http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "same-origin")
 		w.Header().Set("X-Frame-Options", "DENY")
-		connect := "'self'"
-		if h.tailProbeOrigin != "" {
-			connect += " " + h.tailProbeOrigin
-		}
 		frameSrc := "'self'"
 		if h.cfg.LegacyOrigin != "" {
 			frameSrc += " " + h.cfg.LegacyOrigin
 		}
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src "+connect+"; img-src 'self' data: blob:; font-src 'self'; frame-src "+frameSrc+"; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data: blob:; font-src 'self'; frame-src "+frameSrc+"; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
 		w.Header().Set("Cache-Control", "no-store")
 		defer func() {
 			if v := recover(); v != nil {
@@ -355,20 +320,22 @@ func (h *Hub) state(w http.ResponseWriter, r *http.Request, l login) {
 	for i := range terms {
 		terms[i].Task = tasks[terms[i].ID]
 	}
-	rows, err = h.store.db.Query("SELECT id,kind FROM terminals")
+	rows, err = h.store.db.Query("SELECT t.id,t.kind,COALESCE(w.id,'') FROM terminals t LEFT JOIN workspaces w ON w.terminal_id=t.id")
 	if err != nil {
 		failure(w, 500, "读取终端类型失败")
 		return
 	}
 	kinds := map[string]string{}
+	workspaces := map[string]string{}
 	for rows.Next() {
-		var id, kind string
-		if err = rows.Scan(&id, &kind); err != nil {
+		var id, kind, workspace string
+		if err = rows.Scan(&id, &kind, &workspace); err != nil {
 			rows.Close()
 			failure(w, 500, "读取终端类型失败")
 			return
 		}
 		kinds[id] = kind
+		workspaces[id] = workspace
 	}
 	err = rows.Err()
 	rows.Close()
@@ -378,8 +345,9 @@ func (h *Hub) state(w http.ResponseWriter, r *http.Request, l login) {
 	}
 	for i := range terms {
 		terms[i].Kind = kinds[terms[i].ID]
+		terms[i].WorkspaceID = workspaces[terms[i].ID]
 	}
-	respond(w, 200, map[string]any{"nodes": nodes, "terminals": terms})
+	respond(w, 200, map[string]any{"nodes": nodes, "terminals": terms, "terminal_purge": true})
 }
 
 func (h *Hub) stateEvents(w http.ResponseWriter, r *http.Request, l login) {
@@ -597,6 +565,8 @@ func (h *Hub) createTerminal(w http.ResponseWriter, r *http.Request, l login) {
 		failure(w, 400, "终端名称或目录无效")
 		return
 	}
+	h.nodeMu.RLock()
+	defer h.nodeMu.RUnlock()
 	if !h.nodeOnline(in.NodeID) {
 		failure(w, 409, "节点当前离线")
 		return
@@ -614,6 +584,9 @@ func (h *Hub) createTerminal(w http.ResponseWriter, r *http.Request, l login) {
 		return
 	}
 	id := randomID()
+	lock := h.workspaceLock(id)
+	lock.Lock()
+	defer lock.Unlock()
 	ts := now()
 	kind := "terminal"
 	if in.Launch != nil {
@@ -624,11 +597,11 @@ func (h *Hub) createTerminal(w http.ResponseWriter, r *http.Request, l login) {
 		failure(w, 500, "保存终端失败")
 		return
 	}
-	result, e := h.command(r.Context(), in.NodeID, protocol.Message{Type: "create", TerminalID: id, Session: &protocol.Session{ID: id, Name: in.Name, Cwd: in.Cwd, CreatedAt: ts, Launch: in.Launch}})
+	result, e := h.command(context.Background(), in.NodeID, protocol.Message{Type: "create", TerminalID: id, Session: &protocol.Session{ID: id, Name: in.Name, Cwd: in.Cwd, CreatedAt: ts, Launch: in.Launch}})
 	if e == nil {
 		h.applyResult(id, result)
 	} else {
-		_, _ = h.store.db.Exec("UPDATE terminals SET observed_state='error',error=?,updated_at=? WHERE id=?", "创建终端失败："+e.Error(), now(), id)
+		_, _ = h.store.db.Exec("UPDATE terminals SET observed_state='error',error=?,updated_at=? WHERE id=? AND observed_state='creating'", "创建终端失败："+e.Error(), now(), id)
 	}
 	t, _ := h.store.terminal(id)
 	t.Kind = kind
@@ -660,29 +633,33 @@ func (h *Hub) renameTerminal(w http.ResponseWriter, r *http.Request, l login) {
 }
 func (h *Hub) closeTerminal(w http.ResponseWriter, r *http.Request, l login) {
 	id := r.PathValue("id")
+	lock := h.workspaceLock(id)
+	lock.Lock()
+	defer lock.Unlock()
 	t, err := h.store.terminal(id)
 	if errors.Is(err, sql.ErrNoRows) {
-		failure(w, 404, "终端不存在")
+		respond(w, 200, map[string]bool{"deleted": true})
 		return
 	}
 	if err != nil {
-		failure(w, 500, "读取失败")
+		failure(w, 500, "读取终端失败")
 		return
 	}
-	_, err = h.store.db.Exec("UPDATE terminals SET desired_state='closed',updated_at=? WHERE id=?", now(), id)
-	if err != nil {
-		failure(w, 500, "保存失败")
+	if _, err = h.store.db.Exec("DELETE FROM terminals WHERE id=?", id); err != nil {
+		failure(w, 500, "删除终端失败")
 		return
 	}
-	h.closeTerminalAttachments(id)
+	h.disconnectDeletedTerminal(id)
+	h.publishState()
 	if h.nodeOnline(t.NodeID) {
-		result, e := h.command(r.Context(), t.NodeID, protocol.Message{Type: "close", TerminalID: id})
-		if e == nil {
-			h.applyResult(id, result)
+		if h.workspaceNodeCapability(t.NodeID, "terminal-purge-v1") {
+			h.scheduleTerminalCleanup(t.NodeID)
+		} else {
+			go h.command(context.Background(), t.NodeID, protocol.Message{Type: "close", TerminalID: id})
 		}
 	}
-	t, _ = h.store.terminal(id)
-	respond(w, 200, t)
+	respond(w, 200, map[string]bool{"deleted": true})
+
 }
 func (h *Hub) renameNode(w http.ResponseWriter, r *http.Request, l login) {
 	var in struct {
@@ -712,12 +689,74 @@ func (h *Hub) revokeNode(w http.ResponseWriter, r *http.Request, l login) {
 	id := r.PathValue("id")
 	h.nodeMu.Lock()
 	defer h.nodeMu.Unlock()
-	_, err := h.store.db.Exec("UPDATE nodes SET revoked=1 WHERE id=?", id)
+	rows, err := h.store.db.Query("SELECT id,observed_state FROM terminals WHERE node_id=? UNION ALL SELECT id,'pending' FROM terminal_cleanup WHERE node_id=?", id, id)
+	if err != nil {
+		failure(w, 500, "读取节点终端失败")
+		return
+	}
+	type nodeTerminal struct{ id, state string }
+	terminals := []nodeTerminal{}
+	openTerminalIDs := []string{}
+	for rows.Next() {
+		var terminal nodeTerminal
+		if err = rows.Scan(&terminal.id, &terminal.state); err != nil {
+			rows.Close()
+			failure(w, 500, "读取节点终端失败")
+			return
+		}
+		terminals = append(terminals, terminal)
+		if terminal.state != "closed" {
+			openTerminalIDs = append(openTerminalIDs, terminal.id)
+		}
+	}
+	if err = rows.Err(); err != nil {
+		rows.Close()
+		failure(w, 500, "读取节点终端失败")
+		return
+	}
+	rows.Close()
+
+	// Ask an online Agent to stop its processes before revoking its identity.
+	// The database update below also closes every terminal record, including
+	// records on an offline node which cannot receive this command.
+	confirmed, err := h.closeNodeTerminalsForRevoke(id, openTerminalIDs)
+	if err != nil {
+		failure(w, 503, "节点尚未确认清理所有终端，请稍后重试撤销")
+		return
+	}
+
+	tx, err := h.store.db.Begin()
 	if err != nil {
 		failure(w, 500, "保存失败")
 		return
 	}
-	_, _ = h.store.db.Exec("DELETE FROM node_codex_settings WHERE node_id=?", id)
+	defer tx.Rollback()
+	// The deletion trigger queues terminal IDs while the identity is active.
+	// A revoked node can subsequently only acknowledge its own queued purges.
+	if _, err = tx.Exec("DELETE FROM terminals WHERE node_id=?", id); err != nil {
+		failure(w, 500, "关闭节点终端失败")
+		return
+	}
+	if _, err = tx.Exec("UPDATE nodes SET revoked=1 WHERE id=?", id); err != nil {
+		failure(w, 500, "保存失败")
+		return
+	}
+	if confirmed {
+		for _, terminal := range openTerminalIDs {
+			if _, err = tx.Exec("DELETE FROM terminal_cleanup WHERE id=? AND node_id=?", terminal, id); err != nil {
+				failure(w, 500, "清理节点失败")
+				return
+			}
+		}
+	}
+	if _, err = tx.Exec("DELETE FROM node_codex_settings WHERE node_id=?", id); err != nil {
+		failure(w, 500, "清理节点配置失败")
+		return
+	}
+	if err = tx.Commit(); err != nil {
+		failure(w, 500, "保存失败")
+		return
+	}
 	h.mu.Lock()
 	h.cancelFileConnectionsLocked(func(c *fileConnection) bool { return c.nodeID == id })
 	h.removeFileTicketsLocked(func(t *fileBrowserTicket) bool { return t.nodeID == id })
@@ -731,8 +770,71 @@ func (h *Hub) revokeNode(w http.ResponseWriter, r *http.Request, l login) {
 		}
 	}
 	h.mu.Unlock()
+	for _, terminal := range terminals {
+		h.disconnectDeletedTerminal(terminal.id)
+	}
+	h.publishState()
 	respond(w, 200, map[string]bool{"ok": true})
 }
+
+func (h *Hub) closeNodeTerminalsForRevoke(node string, terminalIDs []string) (bool, error) {
+	if !h.nodeOnline(node) {
+		return false, nil
+	}
+	purge := h.workspaceNodeCapability(node, "terminal-purge-v1")
+	kind := "close"
+	if purge {
+		kind = "purge"
+	}
+	failed := make(chan struct{}, 1)
+	ctx, cancel := context.WithTimeout(context.Background(), (time.Duration(len(terminalIDs))+1)*45*time.Second)
+	defer cancel()
+	semaphore := make(chan struct{}, 8)
+	var workers sync.WaitGroup
+	for _, terminalID := range terminalIDs {
+		select {
+		case semaphore <- struct{}{}:
+		case <-ctx.Done():
+			workers.Wait()
+			return false, ctx.Err()
+		}
+		workers.Add(1)
+		go func(id string) {
+			defer workers.Done()
+			defer func() { <-semaphore }()
+			result, err := h.command(ctx, node, protocol.Message{Type: kind, TerminalID: id})
+			if err != nil || result.Error != "" || result.Session == nil || result.Session.State != "closed" || result.Session.ID != id {
+				select {
+				case failed <- struct{}{}:
+				default:
+				}
+				return
+			}
+			h.applyResult(id, result)
+		}(terminalID)
+	}
+	workers.Wait()
+	select {
+	case <-failed:
+		return false, errors.New("节点清理失败")
+	default:
+		return purge, nil
+	}
+}
+
+func (h *Hub) ensureDefaultCodexHooks(node string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	result, err := h.command(ctx, node, protocol.Message{Type: "codex.install"})
+	if err != nil {
+		log.Printf("default Codex Hooks install for node %s: %v", node, err)
+		return
+	}
+	if result.Error != "" {
+		log.Printf("default Codex Hooks install for node %s: %s", node, result.Error)
+	}
+}
+
 func (h *Hub) command(ctx context.Context, node string, msg protocol.Message) (protocol.Message, error) {
 	msg.RequestID = randomID()
 	ch := make(chan protocol.Message, 1)
@@ -748,10 +850,14 @@ func (h *Hub) command(ctx context.Context, node string, msg protocol.Message) (p
 	if err := a.socket.JSON(msg); err != nil {
 		return protocol.Message{}, err
 	}
+	commandWait := 12 * time.Second
+	if msg.Type == "create" || msg.Type == "close" || msg.Type == "purge" {
+		commandWait = 45 * time.Second
+	}
 	select {
 	case result := <-ch:
 		return result, nil
-	case <-time.After(12 * time.Second):
+	case <-time.After(commandWait):
 		return protocol.Message{}, errors.New("node response timeout")
 	case <-ctx.Done():
 		if msg.Type == "codex.history" {
@@ -775,7 +881,7 @@ func (h *Hub) applyInventory(node string, msg protocol.Message) {
 	}
 	defer tx.Rollback()
 	var previousBoot string
-	if err = tx.QueryRow("SELECT boot_id FROM nodes WHERE id=?", node).Scan(&previousBoot); err != nil {
+	if err = tx.QueryRow("SELECT boot_id FROM nodes WHERE id=? AND revoked=0", node).Scan(&previousBoot); err != nil {
 		return
 	}
 	capabilities, _ := json.Marshal(msg.Capabilities)
@@ -793,9 +899,12 @@ func (h *Hub) applyInventory(node string, msg protocol.Message) {
 			return
 		}
 	}
+	legacyStops := []protocol.Message{}
 	seen := map[string]bool{}
 	complete := msg.Complete
 	detach := []string{}
+	var erased []string
+	supportsPurge := slices.Contains(msg.Capabilities, "terminal-purge-v1")
 	for _, session := range msg.Sessions {
 		if validateID(session.ID) != nil {
 			complete = false
@@ -808,12 +917,38 @@ func (h *Hub) applyInventory(node string, msg protocol.Message) {
 			continue
 		}
 		seen[session.ID] = true
+		if session.State == "closed" {
+			// An older Hub backup can lack an already closed node-side record.
+			// Only the authenticated owner's explicit closed state authorizes erasure.
+			result, e := tx.Exec("DELETE FROM terminals WHERE node_id=? AND id=?", node, session.ID)
+			if e != nil {
+				return
+			}
+			if n, _ := result.RowsAffected(); n > 0 {
+				erased = append(erased, session.ID)
+			} else if supportsPurge {
+				if _, e = tx.Exec(`INSERT OR IGNORE INTO terminal_cleanup(id,node_id)
+     SELECT ?,id FROM nodes WHERE id=? AND revoked=0 AND NOT EXISTS(SELECT 1 FROM terminals WHERE id=?)`, session.ID, node, session.ID); e != nil {
+					return
+				}
+			}
+			continue
+		}
 		result, err := tx.Exec("UPDATE terminals SET observed_state=?,error=?,exit_code=?,updated_at=? WHERE id=? AND node_id=?", session.State, session.Error, session.ExitCode, now(), session.ID, node)
 		if err != nil {
 			log.Printf("inventory session update: %v", err)
 			return
 		}
 		matched, _ := result.RowsAffected()
+		if matched == 0 && !supportsPurge {
+			var known bool
+			if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM terminal_cleanup WHERE id=? AND node_id=?)", session.ID, node).Scan(&known); err != nil {
+				return
+			}
+			if known {
+				legacyStops = append(legacyStops, protocol.Message{Type: "close", TerminalID: session.ID})
+			}
+		}
 		if matched > 0 && session.Codex != nil {
 			err = saveCodexObservation(tx, node, session.ID, safeCodexObservation(session.Codex))
 			if err != nil {
@@ -821,7 +956,7 @@ func (h *Hub) applyInventory(node string, msg protocol.Message) {
 				return
 			}
 		}
-		if session.State == "lost" || session.State == "closed" || session.State == "error" {
+		if session.State == "lost" || session.State == "error" {
 			detach = append(detach, session.ID)
 		}
 	}
@@ -843,7 +978,7 @@ func (h *Hub) applyInventory(node string, msg protocol.Message) {
 	if err != nil {
 		return
 	}
-	commands := []protocol.Message{}
+	commands := legacyStops
 	for _, t := range list {
 		if complete && !seen[t.ID] && (t.State == "running" || t.State == "exited") {
 			reason := "节点已同步完整清单，但未发现此会话；记录已保留，可重新创建"
@@ -859,6 +994,20 @@ func (h *Hub) applyInventory(node string, msg protocol.Message) {
 		if t.Desired == "closed" && t.State != "closed" {
 			command.Type = "close"
 		} else if t.State == "creating" && !seen[t.ID] && complete {
+			created, _ := time.Parse(time.RFC3339, t.CreatedAt)
+			if time.Since(created) < 2*time.Minute {
+				continue
+			}
+			var kind string
+			if err = tx.QueryRow("SELECT kind FROM terminals WHERE id=?", t.ID).Scan(&kind); err != nil {
+				return
+			}
+			if kind == "codex" {
+				if _, err = tx.Exec("UPDATE terminals SET observed_state='error',error=? WHERE id=?", "节点未确认 Codex 启动，请重新创建", t.ID); err != nil {
+					return
+				}
+				continue
+			}
 			command.Type = "create"
 			command.Session = &protocol.Session{ID: t.ID, Name: t.Name, Cwd: t.Cwd, CreatedAt: t.CreatedAt}
 		} else {
@@ -869,6 +1018,15 @@ func (h *Hub) applyInventory(node string, msg protocol.Message) {
 	if err = tx.Commit(); err != nil {
 		log.Printf("inventory commit: %v", err)
 		return
+	}
+	for _, id := range erased {
+		h.disconnectDeletedTerminal(id)
+	}
+	if len(erased) > 0 {
+		h.publishState()
+	}
+	if supportsPurge {
+		h.scheduleTerminalCleanup(node)
 	}
 	for _, capability := range msg.Capabilities {
 		if capability == "workspace-control-v1" {
@@ -881,6 +1039,15 @@ func (h *Hub) applyInventory(node string, msg protocol.Message) {
 	}
 	for _, command := range commands {
 		go func() {
+			if command.Type == "create" {
+				lock := h.workspaceLock(command.TerminalID)
+				lock.Lock()
+				defer lock.Unlock()
+				terminal, err := h.store.terminal(command.TerminalID)
+				if err != nil || terminal.NodeID != node || terminal.State != "creating" {
+					return
+				}
+			}
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
 			if result, e := h.command(ctx, node, command); e == nil {
@@ -890,7 +1057,7 @@ func (h *Hub) applyInventory(node string, msg protocol.Message) {
 	}
 }
 func (h *Hub) controlSocket(w http.ResponseWriter, r *http.Request) {
-	node, ok := h.agentIdentity(r)
+	node, ok := h.signedAgentIdentity(r, true)
 	if !ok {
 		failure(w, 401, "节点认证失败")
 		return
@@ -911,17 +1078,17 @@ func (h *Hub) controlSocket(w http.ResponseWriter, r *http.Request) {
 	// reinstall the node's control connection afterwards.
 	h.nodeMu.Lock()
 	var revoked int
-	if h.store.db.QueryRow("SELECT revoked FROM nodes WHERE id=?", node).Scan(&revoked) != nil || revoked != 0 {
+	if h.store.db.QueryRow("SELECT revoked FROM nodes WHERE id=?", node).Scan(&revoked) != nil {
 		h.nodeMu.Unlock()
 		return
 	}
-	// Deliver the authenticated route hint before publishing this control
-	// connection, so an immediate attachment cannot overtake the hint.
-	tailnetHost := ""
-	if u, e := url.Parse(h.cfg.TailnetProbeURL); e == nil && strings.HasSuffix(strings.ToLower(u.Hostname()), ".ts.net") {
-		tailnetHost = u.Hostname()
+	if revoked != 0 {
+		// Never publish revoked connections in agents or accept their inventories.
+		h.nodeMu.Unlock()
+		h.finishRevokedCleanup(node, s)
+		return
 	}
-	if err := s.JSON(protocol.Message{Type: "hub.transport", TailnetHost: tailnetHost, WarmConnections: 2}); err != nil {
+	if err := s.JSON(protocol.Message{Type: "hub.transport", WarmConnections: 2}); err != nil {
 		h.nodeMu.Unlock()
 		return
 	}
@@ -949,6 +1116,7 @@ func (h *Hub) controlSocket(w http.ResponseWriter, r *http.Request) {
 		h.mu.Unlock()
 		log.Printf("node disconnected: %s", node)
 	}()
+	codexHooksScheduled := false
 	for {
 		var msg protocol.Message
 		if err = conn.ReadJSON(&msg); err != nil {
@@ -957,6 +1125,15 @@ func (h *Hub) controlSocket(w http.ResponseWriter, r *http.Request) {
 		switch msg.Type {
 		case "inventory":
 			h.applyInventory(node, msg)
+			if !codexHooksScheduled {
+				for _, capability := range msg.Capabilities {
+					if capability == "codex-hooks-v1" {
+						codexHooksScheduled = true
+						go h.ensureDefaultCodexHooks(node)
+						break
+					}
+				}
+			}
 		case "codex.update":
 			if err := saveCodexObservation(h.store.db, node, msg.TerminalID, safeCodexObservation(msg.Codex)); err == nil {
 				h.publishState()
@@ -988,7 +1165,6 @@ func (h *Hub) controlSocket(w http.ResponseWriter, r *http.Request) {
 func (h *Hub) closeLogin(hash string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.removeTailBindingsLocked(func(loginHash string) bool { return loginHash != hash })
 	h.cancelFileConnectionsLocked(func(c *fileConnection) bool { return c.loginHash == hash })
 	h.removeFileTicketsLocked(func(t *fileBrowserTicket) bool { return t.loginHash == hash })
 	for _, a := range h.attachments {
@@ -1000,7 +1176,6 @@ func (h *Hub) closeLogin(hash string) {
 func (h *Hub) closeOtherLogins(hash string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.removeTailBindingsLocked(func(loginHash string) bool { return loginHash == hash })
 	h.cancelFileConnectionsLocked(func(c *fileConnection) bool { return c.loginHash != hash })
 	h.removeFileTicketsLocked(func(t *fileBrowserTicket) bool { return t.loginHash != hash })
 	for _, a := range h.attachments {
@@ -1140,6 +1315,14 @@ func (h *Hub) serveTerminalBrowser(w http.ResponseWriter, r *http.Request, l log
 	a := &attachment{done: ctx.Done(), id: randomID(), terminalID: t.ID, nodeID: t.NodeID, loginHash: l.Hash, browser: browser, cancel: cancel, windows: strings.Contains(r.UserAgent(), "Windows")}
 	ticket := randomID()
 	p := &pending{nodeID: t.NodeID, terminalID: t.ID, ch: make(chan *protocol.Socket), expires: time.Now().Add(15 * time.Second)}
+	// A deferred browser may have upgraded before the user deleted its
+	// terminal. Serialize the final existence check and lease registration.
+	lock := h.workspaceLock(t.ID)
+	lock.Lock()
+	if _, err := h.store.terminal(t.ID); err != nil {
+		lock.Unlock()
+		return
+	}
 	h.mu.Lock()
 	controller := h.controllers[t.ID]
 	if controller == "" || r.URL.Query().Get("takeover") == "1" {
@@ -1153,6 +1336,7 @@ func (h *Hub) serveTerminalBrowser(w http.ResponseWriter, r *http.Request, l log
 	h.attachments[a.id] = a
 	h.pending[ticket] = p
 	h.mu.Unlock()
+	lock.Unlock()
 	defer func() {
 		h.mu.Lock()
 		delete(h.attachments, a.id)
