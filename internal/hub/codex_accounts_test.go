@@ -157,3 +157,83 @@ func TestCodexQuotaSamplesIdleAccountsEveryMinute(t *testing.T) {
 		t.Fatal("expected an inclusive history cursor", rec.Body.String())
 	}
 }
+
+func TestQuotaSnapshotsHistoryRetentionAndIsolation(t *testing.T) {
+	h := setup(t).h
+	db := h.store.db
+	id, other, node := strings.Repeat("a", 64), strings.Repeat("b", 64), randomID()
+	if _, err := db.Exec("INSERT INTO nodes(id,name,public_key) VALUES(?,?,?)", node, "test", node); err != nil {
+		t.Fatal(err)
+	}
+	for _, acct := range []string{id, other} {
+		if _, err := db.Exec("INSERT INTO codex_accounts(id,email,workspace,plan) VALUES(?,'test','','')", acct); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec("INSERT INTO codex_bindings(account_id,node_id) VALUES(?,?)", acct, node); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx := context.Background()
+	zero, three := 0, 3
+	last := time.Now().Unix()
+	windows := `[{"bucket":"codex","used":32}]`
+	save := func(at int64, w *string, count *int) {
+		t.Helper()
+		var d *protocol.CodexQuotaDetails
+		if count != nil {
+			d = &protocol.CodexQuotaDetails{ResetCredits: &protocol.CodexResetCredits{Available: count}}
+		}
+		if err := h.saveCodexQuota(ctx, id, at, at, "", w, d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save(last-240, &windows, nil) // old Agent
+	save(last-180, &windows, &three)
+	save(last-120, &windows, &three)
+	save(last-60, &windows, &zero)
+	save(last-60, nil, nil) // simultaneous failed manual read must not erase success
+	save(last, nil, nil)
+	countRows := func(table string, want int) {
+		t.Helper()
+		var n int
+		if err := db.QueryRow("SELECT COUNT(*) FROM " + table).Scan(&n); err != nil || n != want {
+			t.Fatalf("%s: count=%d expected=%d err=%v", table, n, want, err)
+		}
+	}
+	countRows("codex_quota_snapshots", 2)
+	req := httptest.NewRequest("GET", "/", nil)
+	req.SetPathValue("id", id)
+	rec := httptest.NewRecorder()
+	h.codexQuotaHistory(rec, req, login{})
+	var points []quotaPoint
+	if err := json.Unmarshal(rec.Body.Bytes(), &points); err != nil || len(points) != 5 || points[0].ResetCount != nil || *points[1].ResetCount != 3 || *points[3].ResetCount != 0 || points[4].ResetCount != nil || points[4].Windows != nil || strings.Contains(rec.Body.String(), "credits") {
+		t.Fatal("invalid sparse history", rec.Body.String())
+	}
+	req.SetPathValue("at", strconv.FormatInt(last-180, 10))
+	rec = httptest.NewRecorder()
+	h.codexQuotaSample(rec, req, login{})
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"availableCount":3`) {
+		t.Fatal("missing archived details", rec.Body.String())
+	}
+	req.SetPathValue("id", other)
+	rec = httptest.NewRecorder()
+	h.codexQuotaSample(rec, req, login{})
+	if rec.Code != 404 {
+		t.Fatal("details exposed across accounts")
+	}
+	h.pruneCodexQuota(ctx, last+1)
+	countRows("codex_quota_snapshots", 1)
+	countRows("codex_quota_samples", 1)
+	rec = httptest.NewRecorder()
+	h.listCodexAccounts(rec, req, login{})
+	if !strings.Contains(rec.Body.String(), `"availableCount":0`) {
+		t.Fatal("last successful inventory not retained", rec.Body.String())
+	}
+	save(last-60, &windows, nil) // legacy sample replaces the same second
+	countRows("codex_quota_links", 0)
+	if _, err := db.Exec("DELETE FROM codex_accounts WHERE id=?", id); err != nil {
+		t.Fatal(err)
+	}
+	countRows("codex_quota_snapshots", 0)
+	countRows("codex_quota_samples", 0)
+}

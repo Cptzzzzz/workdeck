@@ -184,3 +184,81 @@
   font-size: 0.65rem;
   font-variant-numeric: tabular-nums;
 }
+.codex-breakdown {
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 0.75rem 0.85rem;
+  background: #171b1b;
+  overflow-wrap: anywhere;
+}
+.codex-reset-count,
+.codex-bucket header,
+.codex-bucket dl > div,
+.codex-cards li {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+.codex-reset-count span,
+.codex-bucket dt,
+.codex-breakdown p {
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.codex-reset-count strong {
+  color: var(--green);
+  font-variant-numeric: tabular-nums;
+}
+.codex-breakdown summary {
+  cursor: pointer;
+  margin-top: 0.5rem;
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+.codex-bucket,
+.codex-cards,
+.codex-sample {
+  margin-top: 0.65rem;
+  padding-top: 0.65rem;
+  border-top: 1px solid var(--line);
+  font-size: 0.8rem;
+}
+.codex-bucket dl,
+.codex-cards ul {
+  margin: 0.35rem 0;
+  padding: 0;
+}
+.codex-bucket dl > div {
+  padding: 0.25rem 0;
+}
+.codex-bucket dd {
+  margin: 0;
+  text-align: right;
+}
+.codex-breakdown small,
+.codex-sample > small {
+  display: block;
+}
+.codex-cards li {
+  flex-wrap: wrap;
+  padding: 0.45rem 0;
+}
+.codex-cards li small {
+  flex-basis: 100%;
+}
+.codex-trend header,
+.codex-sample-nav {
+  flex-wrap: wrap;
+}
+.codex-trend svg {
+  cursor: crosshair;
+}
+.codex-sample-nav {
+  display: flex;
+  gap: 0.35rem;
+  margin-top: 0.5rem;
+}
+.codex-sample .codex-breakdown {
+  margin-top: 0.45rem;
+}

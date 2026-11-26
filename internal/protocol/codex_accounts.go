@@ -46,3 +46,58 @@ type CodexQuotaWindow struct {
 	Used   float64 `json:"used"`
 	Reset  int64   `json:"reset,omitempty"`
 }
+
+// CodexQuotaDetails carries only displayable quota data. The provider's
+// account identifiers and redeemable credit IDs never cross the node link.
+type CodexQuotaDetails struct {
+	OrdinaryUsageAllowed *bool                      `json:"ordinaryUsageAllowed,omitempty"`
+	ResetCredits         *CodexResetCredits         `json:"resetCredits,omitempty"`
+	Buckets              map[string]CodexRateBucket `json:"buckets,omitempty"`
+}
+
+type CodexResetCredits struct {
+	Available *int `json:"availableCount"`
+	// nil is unknown; an empty list means the provider returned no detail rows.
+	Cards []CodexResetCard `json:"credits"`
+}
+
+type CodexResetCard struct {
+	Type        string `json:"resetType,omitempty"`
+	Status      string `json:"status,omitempty"`
+	Granted     int64  `json:"grantedAt,omitempty"`
+	Expires     *int64 `json:"expiresAt,omitempty"`
+	Title       string `json:"title,omitempty"`
+	Description string `json:"description,omitempty"`
+}
+
+type CodexRateBucket struct {
+	ID           string           `json:"limitId,omitempty"`
+	Name         string           `json:"limitName,omitempty"`
+	Model        string           `json:"normalModelSlug,omitempty"`
+	Plan         string           `json:"planType,omitempty"`
+	Reached      string           `json:"rateLimitReachedType,omitempty"`
+	SpendReached *bool            `json:"spendControlReached,omitempty"`
+	Primary      *CodexRateWindow `json:"primary,omitempty"`
+	Secondary    *CodexRateWindow `json:"secondary,omitempty"`
+	Credits      *CodexCredits    `json:"credits,omitempty"`
+	Individual   *CodexSpendLimit `json:"individualLimit,omitempty"`
+}
+
+type CodexRateWindow struct {
+	Used    *float64 `json:"usedPercent,omitempty"`
+	Minutes int      `json:"windowDurationMins,omitempty"`
+	Reset   int64    `json:"resetsAt,omitempty"`
+}
+
+type CodexCredits struct {
+	Has       *bool   `json:"hasCredits,omitempty"`
+	Unlimited *bool   `json:"unlimited,omitempty"`
+	Balance   *string `json:"balance,omitempty"`
+}
+
+type CodexSpendLimit struct {
+	Limit     string `json:"limit,omitempty"`
+	Used      string `json:"used,omitempty"`
+	Remaining *int   `json:"remainingPercent,omitempty"`
+	Reset     int64  `json:"resetsAt,omitempty"`
+}

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Check,
   Copy,
@@ -11,6 +11,11 @@ import {
 import type { ComputeNode } from "../../types";
 import { api } from "../../services/api";
 import { Select } from "../../components/select";
+import {
+  QuotaBreakdown,
+  quotaTime,
+  type QuotaDetails,
+} from "./codex-quota-details";
 import "./codex-accounts.css";
 
 type Window = { bucket: string; used: number; reset?: number };
@@ -22,11 +27,12 @@ type Account = {
   plan?: string;
   bindings: { node: string; preferred: boolean }[];
   windows: Window[];
+  details?: QuotaDetails;
   sampled: number;
   attempted: number;
   problem?: string;
 };
-type Point = { at: number; windows: Window[] | null };
+type Point = { at: number; windows: Window[] | null; resetCount?: number };
 type Grant = {
   id: string;
   state: string;
@@ -305,6 +311,47 @@ export function LaunchAccount({
   );
 }
 
+function SampleDetails({ id, point }: { id: string; point: Point }) {
+  const [sample, setSample] = useState<{ details?: QuotaDetails }>();
+  const [problem, setProblem] = useState("");
+  useEffect(() => {
+    const c = new AbortController();
+    api<{ details?: QuotaDetails }>(
+      `/codex-accounts/${id}/history/${point.at}`,
+      { signal: c.signal },
+    )
+      .then((value) => {
+        if (!c.signal.aborted) setSample(value);
+      })
+      .catch((e) => {
+        if (!c.signal.aborted) setProblem(errorText(e));
+      });
+    return () => c.abort();
+  }, [id, point]);
+  return (
+    <div className="codex-sample">
+      <strong>{quotaTime(point.at)}（北京时间）</strong>
+      {point.windows?.map((w) => (
+        <small key={w.bucket}>
+          {w.bucket} · 周剩余 {remaining(w)}%
+        </small>
+      ))}
+      {sample?.details ? (
+        <QuotaBreakdown value={sample.details} />
+      ) : (
+        <small>
+          {problem ||
+            (sample
+              ? point.windows
+                ? "本次采样没有扩展额度信息。"
+                : "本次采样未取得额度。"
+              : "正在读取采样…")}
+        </small>
+      )}
+    </div>
+  );
+}
+
 function Trend({
   id,
   bucket,
@@ -315,6 +362,8 @@ function Trend({
   version: number;
 }) {
   const [hover, setHover] = useState<number | null>(null);
+  const [metric, setMetric] = useState("weekly");
+  const [selectedAt, setSelectedAt] = useState<number | null>(null);
   const [days, setDays] = useState("7"),
     [points, setPoints] = useState<Point[]>([]),
     [error, setError] = useState("");
@@ -353,39 +402,84 @@ function Trend({
       });
     return () => c.abort();
   }, [id, days, version]);
-  const end = Math.floor(Date.now() / 1000),
-    start = end - Number(days) * 86400;
-  const segments: { x: number; y: number; at: number; left: number }[][] = [];
-  let prev: Point | undefined, reset: number | undefined;
-  for (const p of points) {
-    const w = p.windows?.find((item) => item.bucket === bucket);
-    if (!w) {
-      prev = undefined;
-      continue;
+  const cards = metric === "cards";
+  const { samples, paths, max } = useMemo(() => {
+    const end = Math.floor(Date.now() / 1000),
+      start = end - Number(days) * 86400;
+    const max = cards
+      ? points.reduce((n, p) => Math.max(n, p.resetCount ?? 0), 1)
+      : 100;
+    const samples: { x: number; y: number; at: number; value: number }[] = [];
+    const paths: { x: number; y: number; coords: string[] }[] = [];
+    let previous: { at: number; reset?: number; y: number } | undefined;
+    for (const p of points) {
+      const w = p.windows?.find((item) => item.bucket === bucket);
+      const value = cards ? p.resetCount : w && remaining(w);
+      if (value == null) {
+        previous = undefined;
+        continue;
+      }
+      const x =
+        4 + Math.max(0, Math.min(1, (p.at - start) / (end - start))) * 392;
+      const y = 96 - (value / max) * 90;
+      if (
+        !previous ||
+        p.at - previous.at > 32 * 60 ||
+        (!cards && previous.reset !== w?.reset)
+      )
+        paths.push({ x, y, coords: [] });
+      else if (cards && y !== previous.y)
+        paths[paths.length - 1].coords.push(`${x},${previous.y}`);
+      paths[paths.length - 1].coords.push(`${x},${y}`);
+      samples.push({ x, y, at: p.at, value });
+      previous = { at: p.at, reset: w?.reset, y };
     }
-    if (!prev || p.at - prev.at > 32 * 60 || w.reset !== reset)
-      segments.push([]);
-    segments[segments.length - 1].push({
-      x: 4 + Math.max(0, Math.min(1, (p.at - start) / (end - start))) * 392,
-      y: 6 + w.used * 0.9,
-      at: p.at,
-      left: remaining(w),
-    });
-    prev = p;
-    reset = w.reset;
+    return {
+      samples,
+      paths: paths.map((p) => ({
+        ...p,
+        single: p.coords.length === 1,
+        coords: p.coords.join(" "),
+      })),
+      max,
+    };
+  }, [points, days, cards, bucket]);
+  function closest(x: number) {
+    let low = 0,
+      high = samples.length;
+    while (low < high) {
+      const mid = (low + high) >>> 1;
+      if (samples[mid].x < x) low = mid + 1;
+      else high = mid;
+    }
+    const right = samples[low],
+      left = samples[low - 1];
+    return !right || (left && x - left.x < right.x - x) ? left : right;
   }
-  const nearest =
-    hover === null
-      ? undefined
-      : segments
-          .flat()
-          .reduce<
-            (typeof segments)[number][number] | undefined
-          >((best, p) => (!best || Math.abs(p.x - hover) < Math.abs(best.x - hover) ? p : best), undefined);
+  const nearest = hover === null ? undefined : closest(hover);
+  const unit = cards ? " 张" : "%";
+  const selectedIndex =
+    selectedAt === null ? -1 : points.findIndex((p) => p.at === selectedAt);
+  const selected = points[selectedIndex];
   return (
     <section className="codex-trend">
       <header>
-        <strong>周额度剩余趋势</strong>
+        <div role="group" aria-label="趋势指标">
+          <button
+            type="button"
+            aria-pressed={!cards}
+            onClick={() => setMetric("weekly")}
+          >
+            周额度剩余趋势
+          </button>
+          <button
+            type="button"
+            aria-pressed={cards}
+            onClick={() => setMetric("cards")}
+          >
+            重置卡趋势
+          </button>
+        </div>
         <div role="group" aria-label="趋势时间范围">
           {["7", "30"].map((d) => (
             <button
@@ -399,13 +493,16 @@ function Trend({
           ))}
         </div>
       </header>
-      {segments.length ? (
+      {paths.length ? (
         <>
           <div className="codex-plot">
             <div className="codex-scale" aria-hidden="true">
-              <span>100%</span>
-              <span>50%</span>
-              <span>0%</span>
+              <span>
+                {max}
+                {unit}
+              </span>
+              <span>{!cards || max % 2 === 0 ? `${max / 2}${unit}` : ""}</span>
+              <span>0{unit}</span>
             </div>
             <svg
               onPointerMove={(event) => {
@@ -413,8 +510,19 @@ function Trend({
                 setHover(((event.clientX - rect.left) * 400) / rect.width);
               }}
               onPointerLeave={() => setHover(null)}
+              onClick={(event) => {
+                const rect = event.currentTarget.getBoundingClientRect();
+                const p = closest(
+                  ((event.clientX - rect.left) * 400) / rect.width,
+                );
+                if (p) setSelectedAt(p.at);
+              }}
               role="img"
-              aria-label="按采样时间显示的周剩余额度"
+              aria-label={
+                cards
+                  ? "按采样时间显示的可用重置卡数"
+                  : "按采样时间显示的周剩余额度"
+              }
               viewBox="0 0 400 102"
               preserveAspectRatio="none"
             >
@@ -429,19 +537,19 @@ function Trend({
                   strokeDasharray="3 4"
                 />
               ))}
-              {segments.map((s, i) =>
-                s.length === 1 ? (
+              {paths.map((s, i) =>
+                s.single ? (
                   <circle
                     key={i}
-                    cx={s[0].x}
-                    cy={s[0].y}
+                    cx={s.x}
+                    cy={s.y}
                     r="2.5"
                     fill="var(--green)"
                   />
                 ) : (
                   <polyline
                     key={i}
-                    points={s.map((p) => `${p.x},${p.y}`).join(" ")}
+                    points={s.coords}
                     stroke="var(--green)"
                     fill="none"
                     strokeWidth="2"
@@ -463,15 +571,53 @@ function Trend({
             <span>{days} 天前</span>
             {nearest && (
               <span>
-                {time(nearest.at)} · 剩余 {nearest.left}%
+                {time(nearest.at)} · 剩余 {nearest.value}
+                {unit}
               </span>
             )}
             <span>现在</span>
           </footer>
         </>
       ) : (
-        <p className="codex-muted">{error || "此时间范围暂无周额度样本"}</p>
+        <p className="codex-muted">
+          {error ||
+            (cards
+              ? "此时间范围暂无重置卡数量样本"
+              : "此时间范围暂无周额度样本")}
+        </p>
       )}
+      {points.length > 0 && (
+        <div className="codex-sample-nav">
+          <button
+            type="button"
+            aria-expanded={!!selected}
+            onClick={() =>
+              setSelectedAt(selected ? null : points[points.length - 1].at)
+            }
+          >
+            {selected ? "收起采样明细" : "查看采样明细"}
+          </button>
+          {selected && (
+            <>
+              <button
+                type="button"
+                disabled={selectedIndex === 0}
+                onClick={() => setSelectedAt(points[selectedIndex - 1].at)}
+              >
+                上一次
+              </button>
+              <button
+                type="button"
+                disabled={selectedIndex === points.length - 1}
+                onClick={() => setSelectedAt(points[selectedIndex + 1].at)}
+              >
+                下一次
+              </button>
+            </>
+          )}
+        </div>
+      )}
+      {selected && <SampleDetails key={selected.at} id={id} point={selected} />}
     </section>
   );
 }
@@ -639,9 +785,11 @@ export function CodexAccounts({ nodes }: { nodes: ComputeNode[] }) {
               <small>
                 {w?.reset
                   ? `重置 ${time(w.reset)}（北京时间）`
-                  : active.sampled && !w
-                    ? "当前账号未返回七天额度窗口"
-                    : "等待节点采样"}
+                  : !active.sampled
+                    ? "等待节点采样"
+                    : w
+                      ? "重置时间未提供"
+                      : "当前账号未返回七天额度窗口"}
                 {active.sampled > 0 && ` · 上次采样 ${time(active.sampled)}`}
               </small>
               {active.problem && (
@@ -651,7 +799,9 @@ export function CodexAccounts({ nodes }: { nodes: ComputeNode[] }) {
                 </p>
               )}
             </div>
+            <QuotaBreakdown value={active.details} />
             <Trend
+              key={active.id}
               id={active.id}
               bucket={w?.bucket || "codex"}
               version={revision + active.sampled + active.attempted}

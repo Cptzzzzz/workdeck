@@ -13,6 +13,26 @@ test("设备码授权、额度趋势和切换账号保留恢复的对话", async
     plan: "plus",
     bindings: [{ node, preferred: true }],
     windows: [{ bucket: "codex", used: 24, reset: date + 8000 }],
+    details: {
+      ordinaryUsageAllowed: true,
+      resetCredits: {
+        availableCount: 3,
+        credits: [
+          {
+            title: "测试重置卡",
+            status: "available",
+            grantedAt: date - 86400,
+            expiresAt: date + 86400,
+          },
+        ],
+      },
+      buckets: {
+        codex: {
+          primary: { usedPercent: 44, windowDurationMins: 300 },
+          credits: { balance: "12.50" },
+        },
+      },
+    },
     sampled: date,
     attempted: date,
   };
@@ -20,6 +40,7 @@ test("设备码授权、额度趋势和切换账号保留恢复的对话", async
     ...first,
     id: other,
     label: "开发",
+    details: undefined,
     bindings: [{ node, preferred: false }],
   };
   let added = false,
@@ -80,8 +101,19 @@ test("设备码授权、额度趋势和切换账号保留恢复的对话", async
       const since = Number(url.searchParams.get("since") || 0);
       value = [
         { at: date - 120, windows: first.windows },
-        { at: date, windows: first.windows },
+        { at: date - 60, windows: first.windows, resetCount: 0 },
+        { at: date, windows: first.windows, resetCount: 3 },
       ].filter((point) => point.at >= since);
+    } else if (path.includes("/history/")) {
+      const at = Number(path.split("/").pop());
+      value = {
+        at,
+        windows: first.windows,
+        details:
+          at === date
+            ? first.details
+            : { resetCredits: { availableCount: 0, credits: [] } },
+      };
     } else if (path === "/terminals" && route.request().method() === "POST") {
       submitted = route.request().postDataJSON();
       value = { id: "demo", state: "error", error: "测试结束" };
@@ -92,6 +124,21 @@ test("设备码授权、额度趋势和切换账号保留恢复的对话", async
   await page.getByRole("button", { name: "Codex 账号", exact: true }).click();
   const manager = page.getByRole("dialog", { name: "Codex 账号" });
   await expect(manager.getByText("76%", { exact: true })).toBeVisible();
+  await expect(manager.getByText("3 张", { exact: true })).toBeVisible();
+  await manager.getByText("额度与重置卡明细", { exact: true }).click();
+  await expect(manager.getByText("测试重置卡", { exact: true })).toBeVisible();
+  await expect(manager.getByText("主要窗口 · 5 小时")).toBeVisible();
+  await expect(manager.getByText("12.50", { exact: true })).toBeVisible();
+  await manager.getByRole("button", { name: "重置卡趋势" }).click();
+  const resetGraph = manager.getByRole("img", {
+    name: "按采样时间显示的可用重置卡数",
+  });
+  await expect(resetGraph.locator("polyline")).toHaveCount(1);
+  await manager.getByRole("button", { name: "查看采样明细" }).click();
+  await manager.getByRole("button", { name: "上一次" }).click();
+  await expect(manager.getByText("0 张", { exact: true })).toBeVisible();
+  await manager.getByRole("button", { name: "收起采样明细" }).click();
+  await manager.getByRole("button", { name: "周额度剩余趋势" }).click();
   await expect(
     manager.getByRole("img", { name: "按采样时间显示的周剩余额度" }),
   ).toBeVisible();
@@ -105,13 +152,16 @@ test("设备码授权、额度趋势和切换账号保留恢复的对话", async
   await manager.getByRole("button", { name: "刷新额度" }).click();
   await incremental;
   await expect(
-    manager.getByRole("img", { name: "按采样时间显示的周剩余额度" }).locator("polyline"),
+    manager
+      .getByRole("img", { name: "按采样时间显示的周剩余额度" })
+      .locator("polyline"),
   ).toHaveCount(1);
   await manager.getByRole("button", { name: "使用设备码添加账号" }).click();
   await expect(manager.getByText("DEMO-CODE")).toBeVisible();
   await expect(
     manager.getByRole("navigation").getByRole("button", { name: /开发/ }),
   ).toBeVisible();
+  await expect(manager.getByText("未提供", { exact: true })).toBeVisible();
   await page.keyboard.press("Escape");
   await page
     .getByRole("button", { name: "新建 Codex", exact: true })

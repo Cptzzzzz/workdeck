@@ -19,7 +19,10 @@ CREATE TABLE IF NOT EXISTS codex_bindings(account_id TEXT NOT NULL REFERENCES co
 CREATE UNIQUE INDEX IF NOT EXISTS codex_node_default ON codex_bindings(node_id) WHERE preferred=1;
 CREATE TABLE IF NOT EXISTS codex_device_logins(id TEXT PRIMARY KEY,node_id TEXT NOT NULL REFERENCES nodes(id),state TEXT NOT NULL,created INTEGER NOT NULL,account_id TEXT NOT NULL DEFAULT '',problem TEXT NOT NULL DEFAULT '');
 CREATE UNIQUE INDEX IF NOT EXISTS codex_pending_device ON codex_device_logins(node_id) WHERE state='pending';
-CREATE TABLE IF NOT EXISTS codex_quota_samples(account_id TEXT NOT NULL REFERENCES codex_accounts(id) ON DELETE CASCADE, at INTEGER NOT NULL, windows TEXT, PRIMARY KEY(account_id,at));`
+CREATE TABLE IF NOT EXISTS codex_quota_samples(account_id TEXT NOT NULL REFERENCES codex_accounts(id) ON DELETE CASCADE, at INTEGER NOT NULL, windows TEXT, PRIMARY KEY(account_id,at));
+CREATE TABLE IF NOT EXISTS codex_quota_snapshots(id INTEGER PRIMARY KEY, account_id TEXT NOT NULL REFERENCES codex_accounts(id) ON DELETE CASCADE, digest BLOB NOT NULL, reset_count INTEGER, details TEXT NOT NULL, UNIQUE(account_id,digest));
+CREATE TABLE IF NOT EXISTS codex_quota_links(account_id TEXT NOT NULL, at INTEGER NOT NULL, snapshot_id INTEGER NOT NULL REFERENCES codex_quota_snapshots(id) ON DELETE CASCADE, PRIMARY KEY(account_id,at), FOREIGN KEY(account_id,at) REFERENCES codex_quota_samples(account_id,at) ON DELETE CASCADE);
+CREATE INDEX IF NOT EXISTS codex_quota_links_snapshot ON codex_quota_links(snapshot_id);`
 
 type accountBinding struct {
 	Node      string `json:"node"`
@@ -30,6 +33,7 @@ type accountEntry struct {
 	Label     string                      `json:"label"`
 	Bindings  []accountBinding            `json:"bindings"`
 	Windows   []protocol.CodexQuotaWindow `json:"windows"`
+	Details   json.RawMessage             `json:"details,omitempty"`
 	Sampled   int64                       `json:"sampled"`
 	Attempted int64                       `json:"attempted"`
 	Problem   string                      `json:"problem,omitempty"`
@@ -55,6 +59,7 @@ func (h *Hub) accountRoutes(m *http.ServeMux) {
 		"DELETE /api/nodes/{id}/codex-accounts/{account}": h.removeCodexBinding,
 		"POST /api/codex-accounts/{id}/refresh":           h.refreshCodexQuota,
 		"GET /api/codex-accounts/{id}/history":            h.codexQuotaHistory,
+		"GET /api/codex-accounts/{id}/history/{at}":       h.codexQuotaSample,
 	} {
 		m.HandleFunc(pattern, h.protected(handler))
 	}
@@ -62,7 +67,10 @@ func (h *Hub) accountRoutes(m *http.ServeMux) {
 
 func (h *Hub) listCodexAccounts(w http.ResponseWriter, r *http.Request, l login) {
 	w.Header().Set("Cache-Control", "no-store")
-	rows, err := h.store.db.Query(`SELECT a.id,a.email,a.workspace,a.plan,a.label,a.sampled,a.attempted,a.problem,a.windows,b.node_id,b.preferred FROM codex_accounts a JOIN codex_bindings b ON b.account_id=a.id JOIN nodes n ON n.id=b.node_id WHERE n.revoked=0 ORDER BY COALESCE(NULLIF(a.label,''),a.email),a.id,n.name`)
+	rows, err := h.store.db.Query(`SELECT a.id,a.email,a.workspace,a.plan,a.label,a.sampled,a.attempted,a.problem,a.windows,b.node_id,b.preferred,s.details
+		FROM codex_accounts a JOIN codex_bindings b ON b.account_id=a.id JOIN nodes n ON n.id=b.node_id
+		LEFT JOIN codex_quota_links q ON q.account_id=a.id AND q.at=a.sampled LEFT JOIN codex_quota_snapshots s ON s.id=q.snapshot_id
+		WHERE n.revoked=0 ORDER BY COALESCE(NULLIF(a.label,''),a.email),a.id,n.name`)
 	if err != nil {
 		failure(w, 500, "读取 Codex 账号失败")
 		return
@@ -74,13 +82,15 @@ func (h *Hub) listCodexAccounts(w http.ResponseWriter, r *http.Request, l login)
 		var a accountEntry
 		var b accountBinding
 		var windows string
-		if err = rows.Scan(&a.ID, &a.Email, &a.Workspace, &a.Plan, &a.Label, &a.Sampled, &a.Attempted, &a.Problem, &windows, &b.Node, &b.Preferred); err != nil {
+		var details []byte
+		if err = rows.Scan(&a.ID, &a.Email, &a.Workspace, &a.Plan, &a.Label, &a.Sampled, &a.Attempted, &a.Problem, &windows, &b.Node, &b.Preferred, &details); err != nil {
 			break
 		}
 		i, ok := keys[a.ID]
 		if !ok {
 			i = len(out)
 			keys[a.ID] = i
+			a.Details = details
 			if err = json.Unmarshal([]byte(windows), &a.Windows); err != nil {
 				break
 			}

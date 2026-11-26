@@ -81,6 +81,7 @@ type Message struct {
 	AccountProxy    string             `json:"account_proxy,omitempty"`
 	DeviceLogin     *CodexDeviceLogin  `json:"device_login,omitempty"`
 	Quota           []CodexQuotaWindow `json:"quota,omitempty"`
+	QuotaDetails    *CodexQuotaDetails `json:"quota_details,omitempty"`
 	RunUser         string             `json:"run_user,omitempty"`
 	Type            string             `json:"type"`
 	RequestID       string             `json:"request_id,omitempty"`

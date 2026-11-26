@@ -325,32 +325,36 @@ func (a *Agent) deviceStatus(id string, cancel bool) (protocol.CodexDeviceLogin,
 
 var errQuotaLimited = errors.New("Codex 暂时限制额度查询，将在下一轮重试")
 
-type limitWindow struct {
-	Used    *float64 `json:"usedPercent"`
-	Minutes int      `json:"windowDurationMins"`
-	Reset   int64    `json:"resetsAt"`
-}
-type limitBucket struct {
-	ID                 string `json:"limitId"`
-	Primary, Secondary *limitWindow
-}
+type limitBucket = protocol.CodexRateBucket
+
 type codexLimits struct {
-	Limits  limitBucket            `json:"rateLimits"`
-	Buckets map[string]limitBucket `json:"rateLimitsByLimitId"`
+	Limits  limitBucket                 `json:"rateLimits"`
+	Buckets map[string]limitBucket      `json:"rateLimitsByLimitId"`
+	Reset   *protocol.CodexResetCredits `json:"rateLimitResetCredits"`
+	Allowed *bool                       `json:"ordinaryUsageAllowed"`
 }
 
-func (l codexLimits) weekly() []protocol.CodexQuotaWindow {
+func (l codexLimits) details() *protocol.CodexQuotaDetails {
 	buckets := l.Buckets
-	if len(buckets) == 0 {
+	if l.Limits != (limitBucket{}) {
 		key := l.Limits.ID
 		if key == "" {
 			key = "codex"
 		}
-		buckets = map[string]limitBucket{key: l.Limits}
+		if buckets == nil {
+			buckets = make(map[string]limitBucket)
+		}
+		if _, exists := buckets[key]; !exists {
+			buckets[key] = l.Limits
+		}
 	}
+	return &protocol.CodexQuotaDetails{Buckets: buckets, ResetCredits: l.Reset, OrdinaryUsageAllowed: l.Allowed}
+}
+
+func weeklyQuota(buckets map[string]limitBucket) []protocol.CodexQuotaWindow {
 	out := []protocol.CodexQuotaWindow{}
 	for key, b := range buckets {
-		for _, w := range []*limitWindow{b.Primary, b.Secondary} {
+		for _, w := range []*protocol.CodexRateWindow{b.Primary, b.Secondary} {
 			if w != nil && w.Minutes == 7*24*60 && w.Used != nil && *w.Used >= 0 && *w.Used <= 100 && len(key) > 0 && len(key) <= 128 {
 				out = append(out, protocol.CodexQuotaWindow{Bucket: key, Used: *w.Used, Reset: w.Reset})
 				break
@@ -397,7 +401,8 @@ func (a *Agent) accountCommand(parent, ctx context.Context, m protocol.Message) 
 		var limits codexLimits
 		err = p.call("account/rateLimits/read", map[string]any{}, &limits)
 		if err == nil {
-			r.Quota = limits.weekly()
+			r.QuotaDetails = limits.details()
+			r.Quota = weeklyQuota(r.QuotaDetails.Buckets)
 		}
 	case "codex.account.clear":
 		err = a.clearCodexProfiles()
@@ -443,7 +448,7 @@ func (a *Agent) cleanDeviceGrants() {
 func accountLimitNotifier(data, id string) func(limitBucket) {
 	var last string
 	return func(b limitBucket) {
-		windows := (codexLimits{Limits: b}).weekly()
+		windows := weeklyQuota((codexLimits{Limits: b}).details().Buckets)
 		if len(windows) == 0 {
 			return
 		}

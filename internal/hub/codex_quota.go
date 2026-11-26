@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -80,7 +81,8 @@ func (h *Hub) collectCodexQuota(ctx context.Context, id string, scheduled bool) 
 		return errors.New("账号没有已授权节点")
 	}
 	problem := "已授权节点均离线"
-	var data any
+	var data *string
+	var details *protocol.CodexQuotaDetails
 	for _, n := range nodes {
 		if !h.nodeOnline(n) {
 			continue
@@ -124,30 +126,61 @@ func (h *Hub) collectCodexQuota(ctx context.Context, id string, scheduled bool) 
 		if e != nil {
 			return e
 		}
-		data = string(b)
+		encoded := string(b)
+		data = &encoded
+		details = m.QuotaDetails
 		problem = ""
 		break
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	at := time.Now().Unix()
+	return h.saveCodexQuota(ctx, id, started.Unix(), time.Now().Unix(), problem, data, details)
+}
+
+func (h *Hub) saveCodexQuota(ctx context.Context, id string, attempted, at int64, problem string, windows *string, details *protocol.CodexQuotaDetails) error {
 	tx, err := h.store.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	_, err = tx.Exec("INSERT INTO codex_quota_samples(account_id,at,windows) VALUES(?,?,?) ON CONFLICT(account_id,at) DO UPDATE SET windows=excluded.windows", id, at, data)
+	_, err = tx.Exec(`INSERT INTO codex_quota_samples(account_id,at,windows) VALUES(?,?,?)
+		ON CONFLICT(account_id,at) DO UPDATE SET windows=excluded.windows WHERE excluded.windows IS NOT NULL OR codex_quota_samples.windows IS NULL`, id, at, windows)
+	if err == nil && windows != nil {
+		err = linkQuotaDetails(tx, id, at, details)
+	}
 	if err == nil {
-		_, err = tx.Exec("UPDATE codex_accounts SET attempted=?,problem=?,sampled=CASE WHEN ? IS NULL THEN sampled ELSE ? END,windows=COALESCE(?,windows) WHERE id=?", started.Unix(), problem, data, at, data, id)
+		_, err = tx.Exec("UPDATE codex_accounts SET attempted=?,problem=?,sampled=CASE WHEN ? IS NULL THEN sampled ELSE ? END,windows=COALESCE(?,windows) WHERE id=?", attempted, problem, windows, at, windows, id)
 	}
 	if err != nil {
 		return err
 	}
-	if err = tx.Commit(); err != nil {
+	return tx.Commit()
+}
+
+func linkQuotaDetails(tx *sql.Tx, id string, at int64, details *protocol.CodexQuotaDetails) error {
+	if details == nil {
+		// A legacy Agent may replace a successful sample in the same second.
+		_, err := tx.Exec("DELETE FROM codex_quota_links WHERE account_id=? AND at=?", id, at)
 		return err
 	}
-	return nil
+	data, err := json.Marshal(details)
+	if err != nil {
+		return err
+	}
+	var count *int
+	if details.ResetCredits != nil {
+		count = details.ResetCredits.Available
+	}
+	digest := sha256.Sum256(data)
+	if _, err = tx.Exec(`INSERT INTO codex_quota_snapshots(account_id,digest,reset_count,details) VALUES(?,?,?,?)
+		ON CONFLICT(account_id,digest) DO NOTHING`, id, digest[:], count, string(data)); err != nil {
+		return err
+	}
+	_, err = tx.Exec(`INSERT INTO codex_quota_links(account_id,at,snapshot_id)
+		SELECT account_id,?,id FROM codex_quota_snapshots WHERE account_id=? AND digest=?
+		ON CONFLICT(account_id,at) DO UPDATE SET snapshot_id=excluded.snapshot_id`, at, id, digest[:])
+	return err
 }
 
 func (h *Hub) refreshCodexQuota(w http.ResponseWriter, r *http.Request, l login) {
@@ -165,8 +198,37 @@ func (h *Hub) refreshCodexQuota(w http.ResponseWriter, r *http.Request, l login)
 }
 
 type quotaPoint struct {
-	At      int64                       `json:"at"`
-	Windows []protocol.CodexQuotaWindow `json:"windows"`
+	At         int64                       `json:"at"`
+	Windows    []protocol.CodexQuotaWindow `json:"windows"`
+	ResetCount *int                        `json:"resetCount,omitempty"`
+}
+
+const quotaSnapshotJoin = ` FROM codex_quota_samples p
+	LEFT JOIN codex_quota_links q ON q.account_id=p.account_id AND q.at=p.at
+	LEFT JOIN codex_quota_snapshots s ON s.id=q.snapshot_id `
+
+func (h *Hub) codexQuotaSample(w http.ResponseWriter, r *http.Request, l login) {
+	w.Header().Set("Cache-Control", "no-store")
+	at, err := strconv.ParseInt(r.PathValue("at"), 10, 64)
+	if err != nil || at < 0 {
+		failure(w, 400, "采样时间无效")
+		return
+	}
+	var windows, details []byte
+	err = h.store.db.QueryRowContext(r.Context(), "SELECT p.windows,s.details"+quotaSnapshotJoin+"WHERE p.account_id=? AND p.at=?", r.PathValue("id"), at).Scan(&windows, &details)
+	if errors.Is(err, sql.ErrNoRows) {
+		failure(w, 404, "未找到这次采样")
+		return
+	}
+	if err != nil {
+		failure(w, 500, "读取采样明细失败")
+		return
+	}
+	respond(w, 200, struct {
+		At      int64           `json:"at"`
+		Windows json.RawMessage `json:"windows"`
+		Details json.RawMessage `json:"details,omitempty"`
+	}{at, windows, details})
 }
 
 func (h *Hub) codexQuotaHistory(w http.ResponseWriter, r *http.Request, l login) {
@@ -184,7 +246,7 @@ func (h *Hub) codexQuotaHistory(w http.ResponseWriter, r *http.Request, l login)
 		}
 		start = max(start, since)
 	}
-	rows, err := h.store.db.QueryContext(r.Context(), "SELECT at,windows FROM codex_quota_samples WHERE account_id=? AND at>=? ORDER BY at", r.PathValue("id"), start)
+	rows, err := h.store.db.QueryContext(r.Context(), "SELECT p.at,p.windows,s.reset_count"+quotaSnapshotJoin+"WHERE p.account_id=? AND p.at>=? ORDER BY p.at", r.PathValue("id"), start)
 	if err != nil {
 		failure(w, 500, "读取额度趋势失败")
 		return
@@ -194,7 +256,7 @@ func (h *Hub) codexQuotaHistory(w http.ResponseWriter, r *http.Request, l login)
 	for rows.Next() {
 		var p quotaPoint
 		var raw sql.NullString
-		if err = rows.Scan(&p.At, &raw); err != nil {
+		if err = rows.Scan(&p.At, &raw, &p.ResetCount); err != nil {
 			break
 		}
 		if raw.Valid {
@@ -245,8 +307,14 @@ func (h *Hub) runCodexAccounts(ctx context.Context) {
 		}
 		nextSweep = now.Add(time.Hour)
 		_, _ = h.store.db.ExecContext(ctx, "DELETE FROM codex_device_logins WHERE created<?", now.Unix()-86400)
-		_, _ = h.store.db.ExecContext(ctx, "DELETE FROM codex_quota_samples WHERE at<?", now.Add(-31*24*time.Hour).Unix())
+		h.pruneCodexQuota(ctx, now.Add(-31*24*time.Hour).Unix())
 	}
+}
+
+func (h *Hub) pruneCodexQuota(ctx context.Context, before int64) {
+	// Keep the most recent successful snapshot visible for long-offline accounts.
+	_, _ = h.store.db.ExecContext(ctx, `DELETE FROM codex_quota_samples WHERE at<? AND at!=(SELECT sampled FROM codex_accounts WHERE id=account_id)`, before)
+	_, _ = h.store.db.ExecContext(ctx, `DELETE FROM codex_quota_snapshots WHERE NOT EXISTS (SELECT 1 FROM codex_quota_links q WHERE q.snapshot_id=codex_quota_snapshots.id)`)
 }
 
 func (h *Hub) runCodexQuota(ctx context.Context) {

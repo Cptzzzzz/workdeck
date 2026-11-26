@@ -23,9 +23,44 @@ func TestCodexQuotaRecognizesWeeklyByDuration(t *testing.T) {
 	if err := json.Unmarshal([]byte(raw), &limits); err != nil {
 		t.Fatal(err)
 	}
-	got := limits.weekly()
+	got := weeklyQuota(limits.details().Buckets)
 	if len(got) != 2 || got[0].Bucket != "codex" || got[0].Used != 0 || got[0].Reset != 5678 || got[1].Used != 37.5 {
 		t.Fatalf("unexpected windows %#v", got)
+	}
+}
+
+func TestQuotaDetailsPreserveAvailabilityAndOmitPrivateProviderFields(t *testing.T) {
+	var raw codexLimits
+	// The total is authoritative even when the detail list is capped.
+	fixture := `{"accountId":"private-owner-id","ordinaryUsageAllowed":false,"rateLimitResetCredits":{"availableCount":3,"credits":[{"id":"private-credit-id","resetType":"codexRateLimits","status":"available","grantedAt":123,"expiresAt":456,"title":"春季奖励","description":"示例"}]},"rateLimits":{"limitId":"codex","credits":{"hasCredits":true,"unlimited":false,"balance":"3.50"},"primary":{"windowDurationMins":300,"usedPercent":0},"secondary":{"windowDurationMins":10080,"usedPercent":67},"individualLimit":{"used":"0","limit":"10","remainingPercent":100},"spendControlReached":false},"rateLimitsByLimitId":{"other":{"limitName":"Other","normalModelSlug":"demo"}}}`
+	if err := json.Unmarshal([]byte(fixture), &raw); err != nil {
+		t.Fatal(err)
+	}
+	d := raw.details()
+	b := d.Buckets["codex"]
+	if d.OrdinaryUsageAllowed == nil || *d.OrdinaryUsageAllowed || *d.ResetCredits.Available != 3 || len(d.ResetCredits.Cards) != 1 || *d.ResetCredits.Cards[0].Expires != 456 || d.ResetCredits.Cards[0].Title != "春季奖励" || *b.Credits.Balance != "3.50" || *b.Primary.Used != 0 || *b.Individual.Remaining != 100 || len(d.Buckets) != 2 {
+		t.Fatalf("incomplete details: %#v", d)
+	}
+	wire, err := json.Marshal(d)
+	if err != nil || strings.Contains(string(wire), "private-") {
+		t.Fatal("provider identifiers leaked")
+	}
+	for _, tc := range []struct {
+		raw        string
+		serialized string
+	}{
+		{`{}`, `{}`},
+		{`{"rateLimitResetCredits":{"availableCount":0,"credits":null}}`, `{"resetCredits":{"availableCount":0,"credits":null}}`},
+		{`{"rateLimitResetCredits":{"availableCount":0,"credits":[]}}`, `{"resetCredits":{"availableCount":0,"credits":[]}}`},
+	} {
+		var l codexLimits
+		if err := json.Unmarshal([]byte(tc.raw), &l); err != nil {
+			t.Fatal(err)
+		}
+		got, _ := json.Marshal(l.details())
+		if string(got) != tc.serialized {
+			t.Fatalf("%s != %s", got, tc.serialized)
+		}
 	}
 }
 
