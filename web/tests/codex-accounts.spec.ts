@@ -76,12 +76,13 @@ test("设备码授权、额度趋势和切换账号保留恢复的对话", async
     else if (path === "/codex-logins/grant") {
       added = true;
       value = { id: "grant", node, state: "complete", account_id: other };
-    } else if (path.endsWith("/history"))
+    } else if (path.endsWith("/history")) {
+      const since = Number(url.searchParams.get("since") || 0);
       value = [
         { at: date - 120, windows: first.windows },
         { at: date, windows: first.windows },
-      ];
-    else if (path === "/terminals" && route.request().method() === "POST") {
+      ].filter((point) => point.at >= since);
+    } else if (path === "/terminals" && route.request().method() === "POST") {
       submitted = route.request().postDataJSON();
       value = { id: "demo", state: "error", error: "测试结束" };
     }
@@ -94,6 +95,18 @@ test("设备码授权、额度趋势和切换账号保留恢复的对话", async
   await expect(
     manager.getByRole("img", { name: "按采样时间显示的周剩余额度" }),
   ).toBeVisible();
+  const incremental = page.waitForResponse((r) => {
+    const url = new URL(r.url());
+    return (
+      url.pathname.endsWith("/history") &&
+      url.searchParams.get("since") === String(date)
+    );
+  });
+  await manager.getByRole("button", { name: "刷新额度" }).click();
+  await incremental;
+  await expect(
+    manager.getByRole("img", { name: "按采样时间显示的周剩余额度" }).locator("polyline"),
+  ).toHaveCount(1);
   await manager.getByRole("button", { name: "使用设备码添加账号" }).click();
   await expect(manager.getByText("DEMO-CODE")).toBeVisible();
   await expect(

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -62,7 +63,7 @@ func TestCodexAccountsBindingsDefaultsAndSamples(t *testing.T) {
 	if _, err := db.Exec("UPDATE codex_accounts SET sampled=1,windows=? WHERE id=?", `[{"bucket":"codex","used":0}]`, a); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.collectCodexQuota(context.Background(), a); err != nil {
+	if err := h.collectCodexQuota(context.Background(), a, false); err != nil {
 		t.Fatal(err)
 	}
 	var sampled int
@@ -96,5 +97,63 @@ func TestCodexAccountsBindingsDefaultsAndSamples(t *testing.T) {
 	x.signIn(t)
 	if c, _ := x.request(t, "POST", "/api/nodes/"+one+"/codex-logins", nil, false); c != http.StatusForbidden {
 		t.Fatal("missing CSRF accepted", c)
+	}
+}
+
+func TestCodexQuotaSamplesIdleAccountsEveryMinute(t *testing.T) {
+	h := setup(t).h
+	db := h.store.db
+	node := randomID()
+	if _, err := db.Exec("INSERT INTO nodes(id,name,public_key) VALUES(?,?,?)", node, "test", node); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Unix()
+	idle, fresh := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	for id, at := range map[string]int64{idle: now - 65, fresh: now - 15} {
+		if _, err := db.Exec("INSERT INTO codex_accounts(id,email,workspace,plan,attempted) VALUES(?, 'test', '', '', ?)", id, at); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec("INSERT INTO codex_bindings(account_id,node_id) VALUES(?,?)", id, node); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); h.runCodexQuota(ctx) }()
+	t.Cleanup(func() { cancel(); <-done })
+	samples := func(id string) int {
+		t.Helper()
+		var n int
+		if err := db.QueryRow("SELECT COUNT(*) FROM codex_quota_samples WHERE account_id=?", id).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	deadline := time.Now().Add(12 * time.Second)
+	for samples(idle) == 0 && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if samples(idle) != 1 || samples(fresh) != 0 {
+		t.Fatal("the idle account should be due after one minute, the fresh account should not")
+	}
+	if err := h.collectCodexQuota(ctx, fresh, true); err != nil || samples(fresh) != 0 {
+		t.Fatalf("stale scheduled refresh was not skipped: %v", err)
+	}
+	if err := h.collectCodexQuota(ctx, fresh, false); err != nil || samples(fresh) != 1 {
+		t.Fatalf("manual refresh should still be immediate: %v", err)
+	}
+	// An open chart resumes at its last timestamp without re-reading older samples.
+	for _, at := range []int64{now - 3600, now - 60} {
+		if _, err := db.Exec("INSERT INTO codex_quota_samples(account_id,at) VALUES(?,?)", idle, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest("GET", "/?days=30&since="+strconv.FormatInt(now-60, 10), nil)
+	req.SetPathValue("id", idle)
+	h.codexQuotaHistory(rec, req, login{})
+	var points []quotaPoint
+	if json.Unmarshal(rec.Body.Bytes(), &points) != nil || len(points) != 2 || points[0].At != now-60 {
+		t.Fatal("expected an inclusive history cursor", rec.Body.String())
 	}
 }

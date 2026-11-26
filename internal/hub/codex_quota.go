@@ -6,23 +6,29 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"time"
 
 	"workdeck/internal/protocol"
 )
+
+const codexQuotaInterval = time.Minute
 
 type quotaRead struct {
 	done chan struct{}
 	err  error
 }
 
-func (h *Hub) collectCodexQuota(ctx context.Context, id string) (result error) {
+func (h *Hub) collectCodexQuota(ctx context.Context, id string, scheduled bool) (result error) {
 	h.quotaMu.Lock()
 	if h.quotaBusy == nil {
 		h.quotaBusy = map[string]*quotaRead{}
 	}
 	if current := h.quotaBusy[id]; current != nil {
 		h.quotaMu.Unlock()
+		if scheduled {
+			return nil
+		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
@@ -40,6 +46,17 @@ func (h *Hub) collectCodexQuota(ctx context.Context, id string) (result error) {
 		delete(h.quotaBusy, id)
 		h.quotaMu.Unlock()
 	}()
+	started := time.Now()
+	// A manual refresh may have finished between the scheduler's query and this read.
+	if scheduled {
+		var attempted int64
+		if err := h.store.db.QueryRowContext(ctx, "SELECT attempted FROM codex_accounts WHERE id=?", id).Scan(&attempted); err != nil {
+			return err
+		}
+		if attempted > started.Add(-codexQuotaInterval).Unix() {
+			return nil
+		}
+	}
 	rows, err := h.store.db.QueryContext(ctx, "SELECT b.node_id FROM codex_bindings b JOIN nodes n ON n.id=b.node_id WHERE b.account_id=? AND n.revoked=0 ORDER BY b.preferred DESC,b.node_id", id)
 	if err != nil {
 		return err
@@ -61,9 +78,6 @@ func (h *Hub) collectCodexQuota(ctx context.Context, id string) (result error) {
 	}
 	if len(nodes) == 0 {
 		return errors.New("账号没有已授权节点")
-	}
-	if _, err = h.store.db.ExecContext(ctx, "UPDATE codex_accounts SET dirty=0 WHERE id=?", id); err != nil {
-		return err
 	}
 	problem := "已授权节点均离线"
 	var data any
@@ -125,7 +139,7 @@ func (h *Hub) collectCodexQuota(ctx context.Context, id string) (result error) {
 	defer tx.Rollback()
 	_, err = tx.Exec("INSERT INTO codex_quota_samples(account_id,at,windows) VALUES(?,?,?) ON CONFLICT(account_id,at) DO UPDATE SET windows=excluded.windows", id, at, data)
 	if err == nil {
-		_, err = tx.Exec("UPDATE codex_accounts SET attempted=?,problem=?,sampled=CASE WHEN ? IS NULL THEN sampled ELSE ? END,windows=COALESCE(?,windows) WHERE id=?", at, problem, data, at, data, id)
+		_, err = tx.Exec("UPDATE codex_accounts SET attempted=?,problem=?,sampled=CASE WHEN ? IS NULL THEN sampled ELSE ? END,windows=COALESCE(?,windows) WHERE id=?", started.Unix(), problem, data, at, data, id)
 	}
 	if err != nil {
 		return err
@@ -143,7 +157,7 @@ func (h *Hub) refreshCodexQuota(w http.ResponseWriter, r *http.Request, l login)
 		failure(w, 404, "账号不存在")
 		return
 	}
-	if err := h.collectCodexQuota(r.Context(), id); err != nil {
+	if err := h.collectCodexQuota(r.Context(), id, false); err != nil {
 		failure(w, 503, "查询额度失败，请稍后重试")
 		return
 	}
@@ -161,7 +175,16 @@ func (h *Hub) codexQuotaHistory(w http.ResponseWriter, r *http.Request, l login)
 	if r.URL.Query().Get("days") == "30" {
 		days = 30
 	}
-	rows, err := h.store.db.QueryContext(r.Context(), "SELECT at,windows FROM codex_quota_samples WHERE account_id=? AND at>=? ORDER BY at", r.PathValue("id"), time.Now().Add(-time.Duration(days)*24*time.Hour).Unix())
+	start := time.Now().Add(-time.Duration(days) * 24 * time.Hour).Unix()
+	if raw := r.URL.Query().Get("since"); raw != "" {
+		since, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || since < 0 {
+			failure(w, 400, "采样时间无效")
+			return
+		}
+		start = max(start, since)
+	}
+	rows, err := h.store.db.QueryContext(r.Context(), "SELECT at,windows FROM codex_quota_samples WHERE account_id=? AND at>=? ORDER BY at", r.PathValue("id"), start)
 	if err != nil {
 		failure(w, 500, "读取额度趋势失败")
 		return
@@ -220,10 +243,23 @@ func (h *Hub) runCodexAccounts(ctx context.Context) {
 		if now.Before(nextSweep) {
 			continue
 		}
-		nextSweep = now.Add(30 * time.Second)
+		nextSweep = now.Add(time.Hour)
 		_, _ = h.store.db.ExecContext(ctx, "DELETE FROM codex_device_logins WHERE created<?", now.Unix()-86400)
 		_, _ = h.store.db.ExecContext(ctx, "DELETE FROM codex_quota_samples WHERE at<?", now.Add(-31*24*time.Hour).Unix())
-		rows, err = h.store.db.QueryContext(ctx, "SELECT id FROM codex_accounts a WHERE (attempted<=? OR (dirty=1 AND attempted<=?)) AND EXISTS(SELECT 1 FROM codex_bindings b JOIN nodes n ON n.id=b.node_id WHERE b.account_id=a.id AND n.revoked=0)", now.Unix()-900, now.Unix()-60)
+	}
+}
+
+func (h *Hub) runCodexQuota(ctx context.Context) {
+	// Pending device authorizations can wait on a different node's network.
+	t := time.NewTicker(5 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		rows, err := h.store.db.QueryContext(ctx, "SELECT id FROM codex_accounts a WHERE attempted<=? AND EXISTS(SELECT 1 FROM codex_bindings b JOIN nodes n ON n.id=b.node_id WHERE b.account_id=a.id AND n.revoked=0)", time.Now().Add(-codexQuotaInterval).Unix())
 		if err != nil {
 			continue
 		}
@@ -236,7 +272,7 @@ func (h *Hub) runCodexAccounts(ctx context.Context) {
 		}
 		rows.Close()
 		for _, id := range due {
-			go func() { _ = h.collectCodexQuota(ctx, id) }()
+			go func() { _ = h.collectCodexQuota(ctx, id, true) }()
 		}
 	}
 }

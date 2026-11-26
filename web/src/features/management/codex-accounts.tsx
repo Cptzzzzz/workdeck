@@ -318,15 +318,35 @@ function Trend({
   const [days, setDays] = useState("7"),
     [points, setPoints] = useState<Point[]>([]),
     [error, setError] = useState("");
+  const history = useRef<{ id: string; days: string; points: Point[] } | null>(
+    null,
+  );
   useEffect(() => {
     const c = new AbortController();
-    setPoints([]);
+    const cached = history.current;
+    const previous =
+      cached?.id === id && cached.days === days ? cached.points : [];
+    const since = previous.at(-1)?.at;
+    if (!previous.length) setPoints([]);
     setError("");
-    api<Point[]>(`/codex-accounts/${id}/history?days=${days}`, {
+    const query = new URLSearchParams({ days });
+    if (since !== undefined) query.set("since", String(since));
+    api<Point[]>(`/codex-accounts/${id}/history?${query}`, {
       signal: c.signal,
     })
-      .then((p) => {
-        if (!c.signal.aborted) setPoints(p);
+      .then((received) => {
+        if (c.signal.aborted) return;
+        const start = Math.floor(Date.now() / 1000) - Number(days) * 86400;
+        // Include the last second again: a manual refresh can replace that sample.
+        const next =
+          since === undefined
+            ? received
+            : [
+                ...previous.filter((p) => p.at >= start && p.at < since),
+                ...received.filter((p) => p.at >= since),
+              ];
+        history.current = { id, days, points: next };
+        setPoints(next);
       })
       .catch((e) => {
         if (!c.signal.aborted) setError(errorText(e));

@@ -205,6 +205,7 @@ func (h *Hub) Handler() http.Handler {
 func (h *Hub) Run(ctx context.Context) error {
 	go h.runFeishuOutbox(ctx)
 	go h.runCodexAccounts(ctx)
+	go h.runCodexQuota(ctx)
 	server := &http.Server{Addr: h.cfg.Addr, Handler: h.Handler(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 75 * time.Second, MaxHeaderBytes: 32768}
 	go func() {
 		<-ctx.Done()
@@ -1189,10 +1190,6 @@ func (h *Hub) controlSocket(w http.ResponseWriter, r *http.Request) {
 						break
 					}
 				}
-			}
-		case "codex.quota.changed":
-			if protocol.ValidCodexAccount(msg.AccountID) {
-				_, _ = h.store.db.Exec("UPDATE codex_accounts SET dirty=1 WHERE id=? AND EXISTS(SELECT 1 FROM codex_bindings WHERE account_id=? AND node_id=?)", msg.AccountID, msg.AccountID, node)
 			}
 		case "codex.update":
 			if err := saveCodexObservation(h.store.db, node, msg.TerminalID, safeCodexObservation(msg.Codex)); err == nil {
