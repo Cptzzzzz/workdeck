@@ -4,7 +4,6 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
-	"database/sql"
 	"errors"
 	"net/http"
 	"os"
@@ -74,27 +73,12 @@ func (h *Hub) nodeCodexSettings(w http.ResponseWriter, r *http.Request, l login)
 		return
 	}
 	if r.Method == "GET" {
-		var sealed []byte
-		err := h.store.db.QueryRow("SELECT proxy FROM node_codex_settings WHERE node_id=?", id).Scan(&sealed)
-		if errors.Is(err, sql.ErrNoRows) {
-			respond(w, 200, map[string]string{"proxy": ""})
-			return
-		}
+		value, err := h.nodeAccountProxy(id)
 		if err != nil {
-			failure(w, 500, "读取节点代理失败")
-			return
-		}
-		box, err := h.nodeProxyCipher(false)
-		if err != nil || len(sealed) < box.NonceSize() {
 			failure(w, 500, "节点代理配置无法解密，请检查主服务密钥")
 			return
 		}
-		plain, err := box.Open(nil, sealed[:box.NonceSize()], sealed[box.NonceSize():], []byte(id))
-		if err != nil {
-			failure(w, 500, "节点代理配置无法解密")
-			return
-		}
-		respond(w, 200, map[string]string{"proxy": string(plain)})
+		respond(w, 200, map[string]string{"proxy": value})
 		return
 	}
 	var in struct {

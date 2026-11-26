@@ -31,6 +31,7 @@ export type ComputeNode = {
 export type TerminalRecord = {
   workspace_id?: string;
   kind?: "terminal" | "codex";
+  codex_account?: string;
   id: string;
   node_id: string;
   name: string;

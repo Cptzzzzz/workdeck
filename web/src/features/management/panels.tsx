@@ -105,9 +105,7 @@ export function SessionsPanel({
                       } as Record<string, string>
                     )[t.state] || t.state;
           const codexSignal =
-            isCodexTask(t) && state === "运行中"
-              ? codexStatus(t, node)
-              : null;
+            isCodexTask(t) && state === "运行中" ? codexStatus(t, node) : null;
           const codexExecution =
             isCodexTask(t) && state === "运行中"
               ? (codexSignal?.text ?? "等待 Codex 状态")
@@ -146,6 +144,7 @@ export function SessionsPanel({
                   </span>
                   {codexExecution && <span>终端运行中</span>}
                   <span>{isCodexTask(t) ? "Codex 任务" : "普通终端"}</span>
+                  {t.codex_account && <span>{t.codex_account}</span>}
                   <span>{node?.name || "未知节点"}</span>
                 </div>
                 <small className="session-directory" title={t.cwd}>
@@ -301,7 +300,8 @@ export function NodesPanel({
                 <div>
                   <strong>撤销此节点的 Workdeck 身份</strong>
                   <p>
-                    收回节点接入权限，结束其 Workdeck 终端及后台进程。离线节点下次连接时执行清理。项目文件会保留。
+                    收回节点接入权限，结束其 Workdeck
+                    终端及后台进程。离线节点下次连接时执行清理。项目文件会保留。
                   </p>
                 </div>
                 <button
@@ -325,10 +325,12 @@ export function NodesPanel({
 
 export function AccountPanel({
   username,
+  onCodex,
   onPassword,
   onLogout,
 }: {
   username: string;
+  onCodex: () => void;
   onPassword: () => void;
   onLogout: () => void;
 }) {
@@ -342,6 +344,9 @@ export function AccountPanel({
         当前登录：{username}。退出只影响此设备。
       </p>
       <div className="management-account-actions">
+        <button className="secondary" onClick={onCodex}>
+          Codex 账号
+        </button>
         <button className="secondary" onClick={onPassword}>
           修改密码
         </button>

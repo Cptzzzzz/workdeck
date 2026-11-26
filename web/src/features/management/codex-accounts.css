@@ -1,0 +1,186 @@
+.codex-accounts h2 {
+  margin-bottom: 1rem;
+}
+.codex-enroll,
+.codex-alias,
+.codex-actions,
+.codex-device-code,
+.codex-binding,
+.codex-trend header,
+.codex-account-details > header,
+.codex-quota > div:first-child {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+}
+.codex-enroll,
+.codex-alias {
+  align-items: end;
+}
+.codex-enroll {
+  padding: 1rem 0;
+  border-bottom: 1px solid var(--line);
+  flex-wrap: wrap;
+}
+.codex-enroll label,
+.codex-alias label {
+  flex: 1;
+  min-width: 140px;
+  margin: 0;
+}
+.codex-device {
+  display: grid;
+  gap: 0.6rem;
+}
+.codex-device .secondary,
+.codex-actions a {
+  display: inline-flex;
+  gap: 0.5rem;
+  align-items: center;
+  text-decoration: none;
+}
+.codex-device-code code {
+  font-size: 1.4rem;
+  letter-spacing: 0.12em;
+  user-select: all;
+}
+.codex-account-grid {
+  display: grid;
+  grid-template-columns: minmax(125px, 0.7fr) minmax(0, 2fr);
+  gap: 1.25rem;
+  margin-top: 1rem;
+}
+.codex-account-grid nav {
+  display: grid;
+  align-content: start;
+  gap: 4px;
+}
+.codex-account-grid nav button {
+  text-align: left;
+  padding: 0.65rem;
+  border-radius: 5px;
+}
+.codex-account-grid nav button[aria-pressed="true"] {
+  background: #29332f;
+  color: var(--green);
+}
+.codex-account-grid nav b,
+.codex-account-grid nav small,
+.codex-account-details header small {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.codex-account-grid small,
+.codex-muted,
+.codex-quota span,
+.codex-trend footer {
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+.codex-account-details {
+  display: grid;
+  gap: 0.8rem;
+}
+.codex-account-details > header,
+.codex-quota > div:first-child,
+.codex-trend header,
+.codex-trend footer {
+  justify-content: space-between;
+}
+.codex-quota,
+.codex-trend {
+  padding: 0.85rem;
+  background: #171b1b;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+}
+.codex-quota strong {
+  font-size: 1.65rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--green);
+}
+.codex-quota progress {
+  width: 100%;
+  height: 5px;
+  accent-color: var(--green);
+}
+.codex-quota small {
+  display: block;
+  margin-top: 0.35rem;
+}
+.codex-quota p,
+.codex-binding small {
+  color: var(--accent);
+  font-size: 0.78rem;
+}
+.codex-trend header {
+  font-size: 0.86rem;
+}
+.codex-trend button,
+.codex-binding button {
+  font-size: 0.75rem;
+  padding: 0.3rem 0.45rem;
+}
+.codex-trend button[aria-pressed="true"],
+.codex-binding .is-default {
+  color: var(--green);
+  background: #29332f;
+  border-radius: 4px;
+}
+.codex-trend svg {
+  width: 100%;
+  height: 95px;
+  margin-top: 0.55rem;
+}
+.codex-trend footer {
+  display: flex;
+}
+.codex-binding {
+  border-top: 1px solid var(--line);
+  padding: 0.35rem 0;
+  flex-wrap: wrap;
+}
+.codex-binding span {
+  margin-right: auto;
+}
+.codex-binding button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+.codex-launch-account details {
+  margin: 0.35rem 0 0.65rem;
+  font-size: 0.8rem;
+}
+.codex-launch-account summary {
+  cursor: pointer;
+  color: var(--muted);
+}
+.codex-launch-account .codex-device {
+  margin: 0.5rem 0;
+}
+@media (max-width: 650px) {
+  .codex-account-grid {
+    grid-template-columns: 1fr;
+  }
+  .codex-account-grid nav {
+    grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+  }
+}
+
+.codex-plot {
+  display: grid;
+  grid-template-columns: 2.3rem minmax(0, 1fr);
+  gap: 0.35rem;
+  align-items: stretch;
+}
+.codex-scale {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  text-align: right;
+  padding-top: 0.65rem;
+  color: var(--muted);
+  font-size: 0.65rem;
+  font-variant-numeric: tabular-nums;
+}

@@ -41,6 +41,7 @@ import { api, setCSRF } from "./services/api";
 import { TerminalView } from "./features/terminal/terminal-view";
 import { HardwareDetails } from "./features/management/hardware-details";
 import { formatBytes } from "./network-metrics";
+import { CodexAccounts } from "./features/management/codex-accounts";
 import { codexStatus, isCodexTask } from "./codex-status";
 import {
   useWorkspace,
@@ -84,6 +85,7 @@ type Modal =
   | "sessions"
   | "nodes"
   | "account"
+  | "codex-accounts"
   | "settings"
   | "create"
   | "create-codex"
@@ -466,7 +468,7 @@ function App() {
     const sequence = ++refreshSequence.current;
     try {
       const next = await api<Snapshot>("/state");
-      if(sequence!==refreshSequence.current) return;
+      if (sequence !== refreshSequence.current) return;
       setData(next);
       setRefreshError("");
     } catch (e) {
@@ -501,36 +503,64 @@ function App() {
       events.close();
     };
   }, [user, refresh]);
-  const lifecycle = data.terminal_purge ? data.terminals.map(t => t.id).sort().join(",") : null;
-  const previousScopes = useRef(new Map<string,string>());
+  const lifecycle = data.terminal_purge
+    ? data.terminals
+        .map((t) => t.id)
+        .sort()
+        .join(",")
+    : null;
+  const previousScopes = useRef(new Map<string, string>());
   useEffect(() => {
     if (!user || !data.terminal_purge) return;
-    if (workspace.workspace) previousScopes.current.set(workspace.workspace.terminal_id, workspace.workspace.id);
-    const live = new Set(data.terminals.map(t=>t.id));
-    for (const [id, workspace] of previousScopes.current) if (!live.has(id)) {
-      window.dispatchEvent(new CustomEvent("workdeck:workspace-erased",{detail:workspace}));
-      previousScopes.current.delete(id);
-    }
-    for(const t of data.terminals) if(t.workspace_id)previousScopes.current.set(t.id,t.workspace_id);
-    setTabs(tabs=>tabs.some(id=>!live.has(id)) ? tabs.filter(id=>live.has(id)) : tabs);
-    setActive(id=>id && !live.has(id) ? null : id);
-    setUnreadCodex(old=>Object.keys(old).some(id=>!live.has(id)) ? Object.fromEntries(Object.entries(old).filter(([id])=>live.has(id))) : old);
-  },[data,user,workspace.workspace]);
+    if (workspace.workspace)
+      previousScopes.current.set(
+        workspace.workspace.terminal_id,
+        workspace.workspace.id,
+      );
+    const live = new Set(data.terminals.map((t) => t.id));
+    for (const [id, workspace] of previousScopes.current)
+      if (!live.has(id)) {
+        window.dispatchEvent(
+          new CustomEvent("workdeck:workspace-erased", { detail: workspace }),
+        );
+        previousScopes.current.delete(id);
+      }
+    for (const t of data.terminals)
+      if (t.workspace_id) previousScopes.current.set(t.id, t.workspace_id);
+    setTabs((tabs) =>
+      tabs.some((id) => !live.has(id))
+        ? tabs.filter((id) => live.has(id))
+        : tabs,
+    );
+    setActive((id) => (id && !live.has(id) ? null : id));
+    setUnreadCodex((old) =>
+      Object.keys(old).some((id) => !live.has(id))
+        ? Object.fromEntries(Object.entries(old).filter(([id]) => live.has(id)))
+        : old,
+    );
+  }, [data, user, workspace.workspace]);
   useEffect(() => {
     if (!user || lifecycle === null) return;
     const controller = new AbortController();
     let busy = false;
     const clean = async () => {
       if (busy) return;
-      busy=true;
-      try {await cleanTerminalStorage(user.username,controller.signal)}
-      catch { /* Storage can be unavailable. Retry on the next sweep. */ }
-      finally {busy=false}
+      busy = true;
+      try {
+        await cleanTerminalStorage(user.username, controller.signal);
+      } catch {
+        /* Storage can be unavailable. Retry on the next sweep. */
+      } finally {
+        busy = false;
+      }
     };
     void clean();
-    const timer = window.setInterval(clean,60000);
-    return () => {controller.abort();clearInterval(timer)};
-  },[user,lifecycle]);
+    const timer = window.setInterval(clean, 60000);
+    return () => {
+      controller.abort();
+      clearInterval(timer);
+    };
+  }, [user, lifecycle]);
   const pendingTerminalLink = useRef(
     new URL(window.location.href).searchParams.get("terminal"),
   );
@@ -945,6 +975,13 @@ function App() {
                 <Settings2 size={17} />
               </button>
               <button
+                title="Codex 账号"
+                aria-label="Codex 账号"
+                onClick={() => setModal("codex-accounts")}
+              >
+                <Command size={17} />
+              </button>
+              <button
                 title="修改密码"
                 aria-label="修改密码"
                 onClick={() => setModal("password")}
@@ -1294,7 +1331,6 @@ function App() {
                   placeholder="搜索终端或目录"
                 />
               </label>
-
             </div>
           </div>
           {visible.length ? (
@@ -1666,7 +1702,9 @@ function App() {
             className={
               "modal" +
               (modal === "create-codex" ? " modal-codex" : "") +
-              (modal === "sessions" || modal === "nodes"
+              (modal === "sessions" ||
+              modal === "nodes" ||
+              modal === "codex-accounts"
                 ? " modal-management"
                 : "")
             }
@@ -1677,29 +1715,31 @@ function App() {
                 ? "会话管理"
                 : modal === "nodes"
                   ? "节点管理"
-                  : modal === "account"
-                    ? "账户管理"
-                    : modal === "settings"
-                      ? "设置"
-                      : modal === "file-close"
-                        ? "关闭文件"
-                        : modal === "workspace-root"
-                          ? "更换工作区目录"
-                          : modal === "archived-intent"
-                            ? "核对旧目录操作"
-                            : modal === "archived-save"
-                              ? "核对旧目录保存"
-                              : modal === "file-create"
-                                ? "新建文件或文件夹"
-                                : modal === "file-discard-draft"
-                                  ? "移除本地草稿"
-                                  : modal === "file-save-as"
-                                    ? deletedSaveTarget?.unavailable
-                                      ? "另存不可访问的草稿"
-                                      : "另存已删除的草稿"
-                                    : modal === "file-delete"
-                                      ? "删除文件或文件夹"
-                                      : modal === "create-codex"
+                  : modal === "codex-accounts"
+                    ? "Codex 账号"
+                    : modal === "account"
+                      ? "账户管理"
+                      : modal === "settings"
+                        ? "设置"
+                        : modal === "file-close"
+                          ? "关闭文件"
+                          : modal === "workspace-root"
+                            ? "更换工作区目录"
+                            : modal === "archived-intent"
+                              ? "核对旧目录操作"
+                              : modal === "archived-save"
+                                ? "核对旧目录保存"
+                                : modal === "file-create"
+                                  ? "新建文件或文件夹"
+                                  : modal === "file-discard-draft"
+                                    ? "移除本地草稿"
+                                    : modal === "file-save-as"
+                                      ? deletedSaveTarget?.unavailable
+                                        ? "另存不可访问的草稿"
+                                        : "另存已删除的草稿"
+                                      : modal === "file-delete"
+                                        ? "删除文件或文件夹"
+                                        : modal === "create-codex"
                                           ? "新建 Codex"
                                           : modal === "node-proxy"
                                             ? "节点代理设置"
@@ -1806,9 +1846,12 @@ function App() {
                 }}
                 onRevoke={(n) => void revoke(n)}
               />
+            ) : modal === "codex-accounts" ? (
+              <CodexAccounts nodes={data.nodes} />
             ) : modal === "account" ? (
               <AccountPanel
                 username={user.username}
+                onCodex={() => openChild("codex-accounts", "account")}
                 onPassword={() => openChild("password", "account")}
                 onLogout={() => {
                   void api("/logout", { method: "POST" })
@@ -1929,7 +1972,9 @@ function App() {
                   closeTab(terminal.id);
                   setData((previous) => ({
                     ...previous,
-                    terminals: previous.terminals.filter((item) => item.id !== terminal.id),
+                    terminals: previous.terminals.filter(
+                      (item) => item.id !== terminal.id,
+                    ),
                   }));
                   closeModal();
                   setTerminationTarget(null);

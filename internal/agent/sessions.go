@@ -243,6 +243,11 @@ func (s *Sessions) Create(spec protocol.Session) (protocol.Session, error) {
 		if err = spec.Launch.Validate(); err != nil {
 			return protocol.Session{}, err
 		}
+		if spec.Launch.AccountID != "" {
+			if _, err = checkedProfile(s.dir, spec.Launch.AccountID); err != nil {
+				return protocol.Session{}, err
+			}
+		}
 		if _, err = codexBinary(); err != nil {
 			return protocol.Session{}, err
 		}
@@ -266,6 +271,11 @@ func (s *Sessions) Create(spec protocol.Session) (protocol.Session, error) {
 	// Its lifecycle is independent of the network Agent service.
 	args := []string{"--collect", "--unit=" + unitName(spec.ID), "--property=Type=forking", "--property=Restart=no", "--property=KillMode=control-group", "--property=TimeoutStopSec=8", "--setenv=COLORTERM=truecolor", "--setenv=LANG=C.UTF-8", "--setenv=HOME=" + account.HomeDir, "--setenv=USER=" + account.Username, "--setenv=LOGNAME=" + account.Username, s.tmux, "-L", socketName(spec.ID), "-f", filepath.Join(s.dir, "tmux.conf"), "new-session", "-d", "-s", "main", "-x", "100", "-y", "30", "-c", spec.Cwd, s.shell, "-l"}
 	if managed {
+		for _, key := range []string{"CODEX_HOME", "CODEX_SQLITE_HOME"} {
+			if value := os.Getenv(key); value != "" {
+				args = append([]string{"--setenv=" + key + "=" + value}, args...)
+			}
+		}
 		args = append([]string{"--property=RuntimeDirectory=" + unitName(spec.ID), "--property=RuntimeDirectoryMode=0700"}, args...)
 		self, e := os.Executable()
 		if e != nil {

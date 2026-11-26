@@ -18,6 +18,7 @@ import type {
   TerminalRecord as Term,
   RenameTarget,
 } from "../../types";
+import { LaunchAccount } from "./codex-accounts";
 import { Select } from "../../components/select";
 
 export function RenameForm({
@@ -146,7 +147,9 @@ export function TerminateForm({
       </div>
       <h2>终止终端</h2>
       <p className="modal-description">
-        将永久删除「{terminal.name}」、结束后台任务，并清除这个工作区的未保存草稿。项目文件和 Codex 对话历史会保留。
+        将永久删除「{terminal.name}
+        」、结束后台任务，并清除这个工作区的未保存草稿。项目文件和 Codex
+        对话历史会保留。
       </p>
       <div className="termination-summary">
         <TerminalSquare size={18} />
@@ -207,6 +210,8 @@ export function CreateTerminal({
   const [model, setModel] = useState("");
   const [effort, setEffort] = useState("");
   const [resume, setResume] = useState("");
+  const [account, setAccount] = useState("");
+  const [accountLoading, setAccountLoading] = useState(false);
   const [busy, setBusy] = useState(false),
     [error, setError] = useState("");
   const editedProxy = useRef(false);
@@ -265,6 +270,7 @@ export function CreateTerminal({
                       model: model.trim(),
                       effort,
                       resume: resume.trim(),
+                      ...(account ? { account_id: account } : {}),
                     },
                   }
                 : {}),
@@ -311,6 +317,7 @@ export function CreateTerminal({
               setProxy("");
               setProxyBusy(kind === "codex");
               setProxyError("");
+              setAccount("");
               setNode(value);
               setCwd(nodes.find((n) => n.id === value)?.home || "");
             }}
@@ -336,6 +343,13 @@ export function CreateTerminal({
       />
       {kind === "codex" && (
         <>
+          <LaunchAccount
+            key={node}
+            node={currentNode}
+            value={account}
+            onChange={setAccount}
+            onLoading={setAccountLoading}
+          />
           <div className="codex-field-grid">
             <label>
               模型
@@ -435,7 +449,8 @@ export function CreateTerminal({
           busy ||
           !node ||
           (kind === "codex" &&
-            (proxyBusy ||
+            (accountLoading ||
+              proxyBusy ||
               !!proxyError ||
               !currentNode?.capabilities?.includes("managed-codex-v1")))
         }

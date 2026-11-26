@@ -1,0 +1,124 @@
+import { test, expect } from "@playwright/test";
+
+test("设备码授权、额度趋势和切换账号保留恢复的对话", async ({ page }) => {
+  const id = "a".repeat(64),
+    other = "b".repeat(64),
+    node = "c".repeat(48),
+    thread = "01234567-aaaa-bbbb-aaaa-0123456789ab";
+  const date = Math.floor(Date.now() / 1000);
+  const first = {
+    id,
+    label: "研究",
+    email: "a•••@example.invalid",
+    plan: "plus",
+    bindings: [{ node, preferred: true }],
+    windows: [{ bucket: "codex", used: 24, reset: date + 8000 }],
+    sampled: date,
+    attempted: date,
+  };
+  const second = {
+    ...first,
+    id: other,
+    label: "开发",
+    bindings: [{ node, preferred: false }],
+  };
+  let added = false,
+    submitted: any;
+  await page.route("**/api/**", async (route) => {
+    const url = new URL(route.request().url()),
+      path = url.pathname.slice(4);
+    let value: any = {};
+    if (path === "/me") value = { username: "admin", csrf: "demo" };
+    else if (path === "/state")
+      value = {
+        nodes: [
+          {
+            id: node,
+            name: "测试节点",
+            online: true,
+            home: "/project",
+            platform: "linux",
+            capabilities: [
+              "managed-codex-v1",
+              "codex-history-v1",
+              "codex-accounts-v1",
+            ],
+          },
+        ],
+        terminals: [],
+      };
+    else if (path === "/codex-accounts")
+      value = added ? [first, second] : [first];
+    else if (path.endsWith("/codex-settings")) value = { proxy: "" };
+    else if (path.endsWith("/directories"))
+      value = { path: "/project", entries: [] };
+    else if (path.endsWith("/codex-history"))
+      value = {
+        cwd: "/project",
+        run_user: "tester",
+        entries: [
+          {
+            id: thread,
+            title: "原有本地对话",
+            cwd: "/project",
+            updated_at: date,
+          },
+        ],
+      };
+    else if (path.endsWith("/codex-logins"))
+      value = {
+        id: "grant",
+        node,
+        state: "pending",
+        url: "https://auth.openai.com/codex/device",
+        code: "DEMO-CODE",
+      };
+    else if (path === "/codex-logins/grant") {
+      added = true;
+      value = { id: "grant", node, state: "complete", account_id: other };
+    } else if (path.endsWith("/history"))
+      value = [
+        { at: date - 120, windows: first.windows },
+        { at: date, windows: first.windows },
+      ];
+    else if (path === "/terminals" && route.request().method() === "POST") {
+      submitted = route.request().postDataJSON();
+      value = { id: "demo", state: "error", error: "测试结束" };
+    }
+    await route.fulfill({ json: value });
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Codex 账号", exact: true }).click();
+  const manager = page.getByRole("dialog", { name: "Codex 账号" });
+  await expect(manager.getByText("76%", { exact: true })).toBeVisible();
+  await expect(
+    manager.getByRole("img", { name: "按采样时间显示的周剩余额度" }),
+  ).toBeVisible();
+  await manager.getByRole("button", { name: "使用设备码添加账号" }).click();
+  await expect(manager.getByText("DEMO-CODE")).toBeVisible();
+  await expect(
+    manager.getByRole("navigation").getByRole("button", { name: /开发/ }),
+  ).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page
+    .getByRole("button", { name: "新建 Codex", exact: true })
+    .first()
+    .click();
+  const modal = page.getByRole("dialog");
+  await expect(
+    modal.getByRole("combobox", { name: "Codex 账号" }),
+  ).toContainText("研究");
+  await modal.getByText("恢复已有对话", { exact: false }).first().click();
+  const historyPicker = modal.getByRole("combobox", {
+    name: /历史对话|选择对话|恢复对话/,
+  });
+  await historyPicker.click();
+  await page.getByRole("option", { name: /原有本地对话/ }).click();
+  await modal.getByRole("combobox", { name: "Codex 账号" }).click();
+  await page.getByRole("option", { name: /开发/ }).click();
+  await expect(historyPicker).toContainText("原有本地对话");
+  await modal.getByRole("button", { name: "启动 Codex" }).click();
+  await expect
+    .poll(() => submitted?.launch)
+    .toMatchObject({ account_id: other, resume: thread });
+});

@@ -50,7 +50,7 @@ func OpenStore(dir, user, passwordFile string) (*Store, error) {
  CREATE TABLE IF NOT EXISTS feishu_outbox(event_key TEXT PRIMARY KEY, terminal_id TEXT NOT NULL, node_id TEXT NOT NULL, kind TEXT NOT NULL, observed_at TEXT NOT NULL, revision TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0, next_attempt INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '', sent_at TEXT NOT NULL DEFAULT '', message_id TEXT NOT NULL DEFAULT '');
  CREATE INDEX IF NOT EXISTS feishu_pending ON feishu_outbox(state,next_attempt);
  CREATE TABLE IF NOT EXISTS workspaces(id TEXT PRIMARY KEY,terminal_id TEXT NOT NULL UNIQUE REFERENCES terminals(id),node_id TEXT NOT NULL REFERENCES nodes(id),root_path TEXT NOT NULL,root_revision INTEGER NOT NULL,run_user TEXT NOT NULL DEFAULT '',device TEXT NOT NULL DEFAULT '',inode TEXT NOT NULL DEFAULT '',state TEXT NOT NULL CHECK(state IN ('initializing','ready','changing')),pending_id TEXT NOT NULL DEFAULT '',pending_target TEXT NOT NULL DEFAULT '',pending_candidate TEXT NOT NULL DEFAULT '');`
-	if _, err = db.Exec(schema); err != nil {
+	if _, err = db.Exec(schema + codexAccountSchema); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -61,7 +61,7 @@ func OpenStore(dir, user, passwordFile string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	hasKind := false
+	hasKind, hasAccount := false, false
 	for rows.Next() {
 		var cid, notnull, pk int
 		var col, typ string
@@ -70,6 +70,9 @@ func OpenStore(dir, user, passwordFile string) (*Store, error) {
 			rows.Close()
 			db.Close()
 			return nil, err
+		}
+		if col == "codex_account" {
+			hasAccount = true
 		}
 		if col == "kind" {
 			hasKind = true
@@ -80,6 +83,12 @@ func OpenStore(dir, user, passwordFile string) (*Store, error) {
 	if err != nil {
 		db.Close()
 		return nil, err
+	}
+	if !hasAccount {
+		if _, err = db.Exec("ALTER TABLE terminals ADD COLUMN codex_account TEXT NOT NULL DEFAULT ''"); err != nil {
+			db.Close()
+			return nil, err
+		}
 	}
 	if !hasKind {
 		if _, err = db.Exec("ALTER TABLE terminals ADD COLUMN kind TEXT NOT NULL DEFAULT 'terminal'"); err != nil {
@@ -214,20 +223,21 @@ type Node struct {
 	Capabilities  []string               `json:"capabilities"`
 }
 type Terminal struct {
-	WorkspaceID string    `json:"workspace_id,omitempty"`
-	Kind        string    `json:"kind"`
-	ID          string    `json:"id"`
-	NodeID      string    `json:"node_id"`
-	Name        string    `json:"name"`
-	Cwd         string    `json:"cwd"`
-	Desired     string    `json:"desired_state"`
-	State       string    `json:"state"`
-	CreatedAt   string    `json:"created_at"`
-	UpdatedAt   string    `json:"updated_at"`
-	Error       string    `json:"error"`
-	ExitCode    *int      `json:"exit_code"`
-	Viewers     int       `json:"viewers"`
-	Task        *TaskInfo `json:"task,omitempty"`
+	CodexAccount string    `json:"codex_account,omitempty"`
+	WorkspaceID  string    `json:"workspace_id,omitempty"`
+	Kind         string    `json:"kind"`
+	ID           string    `json:"id"`
+	NodeID       string    `json:"node_id"`
+	Name         string    `json:"name"`
+	Cwd          string    `json:"cwd"`
+	Desired      string    `json:"desired_state"`
+	State        string    `json:"state"`
+	CreatedAt    string    `json:"created_at"`
+	UpdatedAt    string    `json:"updated_at"`
+	Error        string    `json:"error"`
+	ExitCode     *int      `json:"exit_code"`
+	Viewers      int       `json:"viewers"`
+	Task         *TaskInfo `json:"task,omitempty"`
 }
 
 type TaskInfo struct {

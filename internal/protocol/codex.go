@@ -9,6 +9,7 @@ import (
 // CodexLaunchOptions is sent once over the authenticated control channel. Its
 // proxy is stored only in the node's private launch file, never in inventories.
 type CodexLaunchOptions struct {
+	AccountID string `json:"account_id,omitempty"`
 	ProxyMode string `json:"proxy_mode"`
 	Proxy     string `json:"proxy,omitempty"`
 	Approval  string `json:"approval"`
@@ -21,6 +22,9 @@ type CodexLaunchOptions struct {
 func (o *CodexLaunchOptions) Validate() error {
 	if o == nil {
 		return nil
+	}
+	if o.AccountID != "" && !ValidCodexAccount(o.AccountID) {
+		return errors.New("Codex 账号标识无效")
 	}
 	switch o.ProxyMode {
 	case "inherit", "none":

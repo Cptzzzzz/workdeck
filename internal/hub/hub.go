@@ -59,6 +59,9 @@ type waiter struct {
 	ch     chan protocol.Message
 }
 type Hub struct {
+	accountBindingsMu   sync.Mutex
+	quotaMu             sync.Mutex
+	quotaBusy           map[string]*quotaRead
 	browserStreams      map[string]*streamBrowser
 	cfg                 Config
 	store               *Store
@@ -120,6 +123,7 @@ func New(cfg Config) (*Hub, error) {
 }
 func (h *Hub) Handler() http.Handler {
 	m := http.NewServeMux()
+	h.accountRoutes(m)
 	m.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		if err := h.store.db.Ping(); err != nil {
 			failure(w, 503, "database unavailable")
@@ -200,6 +204,7 @@ func (h *Hub) Handler() http.Handler {
 }
 func (h *Hub) Run(ctx context.Context) error {
 	go h.runFeishuOutbox(ctx)
+	go h.runCodexAccounts(ctx)
 	server := &http.Server{Addr: h.cfg.Addr, Handler: h.Handler(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 75 * time.Second, MaxHeaderBytes: 32768}
 	go func() {
 		<-ctx.Done()
@@ -320,20 +325,22 @@ func (h *Hub) state(w http.ResponseWriter, r *http.Request, l login) {
 	for i := range terms {
 		terms[i].Task = tasks[terms[i].ID]
 	}
-	rows, err = h.store.db.Query("SELECT t.id,t.kind,COALESCE(w.id,'') FROM terminals t LEFT JOIN workspaces w ON w.terminal_id=t.id")
+	rows, err = h.store.db.Query("SELECT t.id,t.kind,COALESCE(w.id,''),COALESCE(NULLIF(a.label,''),a.email,'') FROM terminals t LEFT JOIN codex_accounts a ON a.id=t.codex_account LEFT JOIN workspaces w ON w.terminal_id=t.id")
 	if err != nil {
 		failure(w, 500, "读取终端类型失败")
 		return
 	}
+	accounts := map[string]string{}
 	kinds := map[string]string{}
 	workspaces := map[string]string{}
 	for rows.Next() {
-		var id, kind, workspace string
-		if err = rows.Scan(&id, &kind, &workspace); err != nil {
+		var id, kind, workspace, account string
+		if err = rows.Scan(&id, &kind, &workspace, &account); err != nil {
 			rows.Close()
 			failure(w, 500, "读取终端类型失败")
 			return
 		}
+		accounts[id] = account
 		kinds[id] = kind
 		workspaces[id] = workspace
 	}
@@ -344,6 +351,7 @@ func (h *Hub) state(w http.ResponseWriter, r *http.Request, l login) {
 		return
 	}
 	for i := range terms {
+		terms[i].CodexAccount = accounts[terms[i].ID]
 		terms[i].Kind = kinds[terms[i].ID]
 		terms[i].WorkspaceID = workspaces[terms[i].ID]
 	}
@@ -555,6 +563,10 @@ func (h *Hub) createTerminal(w http.ResponseWriter, r *http.Request, l login) {
 				supported = true
 			}
 		}
+		if in.Launch.AccountID != "" && !slices.Contains(caps, protocol.CodexAccountsCapability) {
+			failure(w, 409, "请先升级节点以使用多账号")
+			return
+		}
 		if !supported {
 			failure(w, 409, "请先升级此节点软件以使用受管 Codex 会话")
 			return
@@ -592,7 +604,22 @@ func (h *Hub) createTerminal(w http.ResponseWriter, r *http.Request, l login) {
 	if in.Launch != nil {
 		kind = "codex"
 	}
-	_, err := h.store.db.Exec("INSERT INTO terminals("+terminalFields+",kind) VALUES(?,?,?,?,?,?,?,?,?,NULL,?)", id, in.NodeID, in.Name, in.Cwd, "running", "creating", ts, ts, "", kind)
+	accountID, accountName := "", ""
+	if in.Launch != nil {
+		accountID = in.Launch.AccountID
+	}
+	if accountID != "" {
+		h.accountBindingsMu.Lock()
+		if h.store.db.QueryRow("SELECT COALESCE(NULLIF(a.label,''),a.email) FROM codex_bindings b JOIN codex_accounts a ON a.id=b.account_id WHERE b.node_id=? AND b.account_id=?", in.NodeID, accountID).Scan(&accountName) != nil {
+			h.accountBindingsMu.Unlock()
+			failure(w, 409, "该账号尚未在所选节点授权")
+			return
+		}
+	}
+	_, err := h.store.db.Exec("INSERT INTO terminals("+terminalFields+",kind,codex_account) VALUES(?,?,?,?,?,?,?,?,?,NULL,?,?)", id, in.NodeID, in.Name, in.Cwd, "running", "creating", ts, ts, "", kind, accountID)
+	if accountID != "" {
+		h.accountBindingsMu.Unlock()
+	}
 	if err != nil {
 		failure(w, 500, "保存终端失败")
 		return
@@ -605,6 +632,7 @@ func (h *Hub) createTerminal(w http.ResponseWriter, r *http.Request, l login) {
 	}
 	t, _ := h.store.terminal(id)
 	t.Kind = kind
+	t.CodexAccount = accountName
 	respond(w, 201, t)
 }
 func (h *Hub) renameTerminal(w http.ResponseWriter, r *http.Request, l login) {
@@ -725,6 +753,21 @@ func (h *Hub) revokeNode(w http.ResponseWriter, r *http.Request, l login) {
 		return
 	}
 
+	if h.nodeOnline(id) {
+		var profiles int
+		err = h.store.db.QueryRow("SELECT (SELECT count(*) FROM codex_bindings WHERE node_id=?)+(SELECT count(*) FROM codex_device_logins WHERE node_id=? AND state='pending')", id, id).Scan(&profiles)
+		if err != nil {
+			failure(w, 500, "读取节点授权失败")
+			return
+		}
+		if profiles > 0 {
+			m, e := h.accountCall(r.Context(), id, protocol.Message{Type: "codex.account.clear"})
+			if e != nil || m.Error != "" {
+				failure(w, 503, "节点尚未确认清除 Codex 授权，请稍后重试")
+				return
+			}
+		}
+	}
 	tx, err := h.store.db.Begin()
 	if err != nil {
 		failure(w, 500, "保存失败")
@@ -748,6 +791,16 @@ func (h *Hub) revokeNode(w http.ResponseWriter, r *http.Request, l login) {
 				return
 			}
 		}
+	}
+	for _, query := range []string{"DELETE FROM codex_device_logins WHERE node_id=?", "DELETE FROM codex_bindings WHERE node_id=?"} {
+		if _, err = tx.Exec(query, id); err != nil {
+			failure(w, 500, "清理节点账号绑定失败")
+			return
+		}
+	}
+	if _, err = tx.Exec("DELETE FROM codex_accounts WHERE NOT EXISTS(SELECT 1 FROM codex_bindings b WHERE b.account_id=codex_accounts.id)"); err != nil {
+		failure(w, 500, "清理节点账号记录失败")
+		return
 	}
 	if _, err = tx.Exec("DELETE FROM node_codex_settings WHERE node_id=?", id); err != nil {
 		failure(w, 500, "清理节点配置失败")
@@ -851,6 +904,9 @@ func (h *Hub) command(ctx context.Context, node string, msg protocol.Message) (p
 		return protocol.Message{}, err
 	}
 	commandWait := 12 * time.Second
+	if strings.HasPrefix(msg.Type, "codex.account.") {
+		commandWait = 35 * time.Second
+	}
 	if msg.Type == "create" || msg.Type == "close" || msg.Type == "purge" {
 		commandWait = 45 * time.Second
 	}
@@ -1133,6 +1189,10 @@ func (h *Hub) controlSocket(w http.ResponseWriter, r *http.Request) {
 						break
 					}
 				}
+			}
+		case "codex.quota.changed":
+			if protocol.ValidCodexAccount(msg.AccountID) {
+				_, _ = h.store.db.Exec("UPDATE codex_accounts SET dirty=1 WHERE id=? AND EXISTS(SELECT 1 FROM codex_bindings WHERE account_id=? AND node_id=?)", msg.AccountID, msg.AccountID, node)
 			}
 		case "codex.update":
 			if err := saveCodexObservation(h.store.db, node, msg.TerminalID, safeCodexObservation(msg.Codex)); err == nil {

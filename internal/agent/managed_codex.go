@@ -67,8 +67,9 @@ func proxyEnvironment(base []string, o protocol.CodexLaunchOptions) []string {
 var errCodexNotMaterialized = errors.New("Codex 会话尚未开始第一轮")
 
 type codexRPC struct {
-	ws   *websocket.Conn
-	next int
+	onLimits func(limitBucket)
+	ws       *websocket.Conn
+	next     int
 }
 
 func connectCodex(path string) (*codexRPC, error) {
@@ -115,12 +116,19 @@ func (r *codexRPC) callWithin(wait time.Duration, method string, params, result 
 	}
 	for {
 		var v struct {
+			Method string `json:"method"`
+			Params struct {
+				Limits *limitBucket `json:"rateLimits"`
+			} `json:"params"`
 			ID     int             `json:"id"`
 			Result json.RawMessage `json:"result"`
 			Error  json.RawMessage `json:"error"`
 		}
 		if e := r.ws.ReadJSON(&v); e != nil {
 			return e
+		}
+		if v.Method == "account/rateLimits/updated" && v.Params.Limits != nil && r.onLimits != nil {
+			r.onLimits(*v.Params.Limits)
 		}
 		if v.ID != id {
 			continue
@@ -185,9 +193,22 @@ func ManagedCodex(dir, id string) (result error) {
 		return e
 	}
 	defer log.Close()
-	backend := exec.Command(bin, "app-server", "--listen", "unix://"+path)
+	backendArgs := []string{"app-server", "--listen", "unix://" + path}
+	env := proxyEnvironment(os.Environ(), launch.Options)
+	if launch.Options.AccountID != "" {
+		home, err := checkedProfile(dir, launch.Options.AccountID)
+		if err != nil {
+			return err
+		}
+		env, err = profileEnv(env, home, true)
+		if err != nil {
+			return err
+		}
+		backendArgs = append(backendArgs, profileArgs()...)
+	}
+	backend := exec.Command(bin, backendArgs...)
 	backend.Dir = launch.Cwd
-	backend.Env = append(proxyEnvironment(os.Environ(), launch.Options), "WORKDECK_MANAGED_CODEX=1")
+	backend.Env = append(env, "WORKDECK_MANAGED_CODEX=1")
 	backend.Stdout = log
 	backend.Stderr = log
 	if e = backend.Start(); e != nil {
@@ -218,6 +239,14 @@ func ManagedCodex(dir, id string) (result error) {
 	}
 	if e != nil {
 		return errors.New("Codex 本地接口启动超时")
+	}
+	if launch.Options.AccountID != "" {
+		home, _ := profileDir(dir, launch.Options.AccountID)
+		acct, err := accountIdentity(seed, home)
+		if err != nil || acct.ID != launch.Options.AccountID {
+			seed.ws.Close()
+			return errors.New("节点登录身份与所选 Codex 账号不一致，请重新授权")
+		}
 	}
 	if launch.Options.Resume != "" {
 		// The remote TUI rejects permission flags on `resume`. Apply the
@@ -261,6 +290,9 @@ func ManagedCodex(dir, id string) (result error) {
 		if launch.Options.Effort != "" {
 			args = append(args, "-c", "model_reasoning_effort="+launch.Options.Effort)
 		}
+	}
+	if launch.Options.AccountID != "" {
+		args = append(profileArgs(), args...)
 	}
 	tui := exec.Command(bin, args...)
 	tui.Dir = launch.Cwd
@@ -321,6 +353,9 @@ func observeManagedCodex(ctx context.Context, dir, id, path string, launch manag
 			if e != nil {
 				continue
 			}
+		}
+		if launch.Options.AccountID != "" && rpc.onLimits == nil {
+			rpc.onLimits = accountLimitNotifier(dir, launch.Options.AccountID)
 		}
 		if thread == "" {
 			var loaded struct {

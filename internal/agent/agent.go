@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -21,6 +22,8 @@ import (
 )
 
 type Agent struct {
+	accountMu         sync.Mutex
+	flows             map[string]*deviceFlow
 	workspaceMutation sync.Mutex
 	noticeMu          sync.Mutex
 	historyMu         sync.Mutex
@@ -85,6 +88,7 @@ func (a *Agent) dial(path, ticket string) (*protocol.Socket, error) {
 	return socket, nil
 }
 func (a *Agent) Run(ctx context.Context) error {
+	a.cleanDeviceGrants()
 	go a.hardwareLoop(ctx)
 	go a.collectCodexNotices(ctx)
 	backoff := time.Second
@@ -138,6 +142,9 @@ func (a *Agent) inventory(ctx context.Context, socket *protocol.Socket) error {
 		return err
 	}
 	message := protocol.Message{Type: "inventory", RunUser: account.Username, Hostname: host, Platform: runtime.GOOS + "/" + runtime.GOARCH, Home: home, Shell: a.sessions.shell, Version: a.version, Hardware: a.hardwareSnapshot(), Sessions: sessions, Complete: snapshotErr == nil, BootID: a.sessions.bootID, Capabilities: []string{"terminal-purge-v1", "directories", "full-inventory", "workspace-control-v1", "workspace-files-v1", "workspace-create-v1", "workspace-rename-v1", "workspace-delete-v1", "workspace-file-direct-v1", "workspace-watch-v1", "workspace-archive-v1", "workspace-pending-v1", "codex-hooks-v1", "managed-codex-v1", "codex-history-v1", "hardware-inventory-v1"}}
+	if _, err := exec.LookPath("codex"); err == nil {
+		message.Capabilities = append(message.Capabilities, protocol.CodexAccountsCapability)
+	}
 	a.stateMu.Lock()
 	defer a.stateMu.Unlock()
 	// A mutation result was sent after this snapshot began; never publish an
@@ -180,6 +187,7 @@ func (a *Agent) connected(parent context.Context) error {
 		}
 	}()
 	go a.watchCodexEvents(ctx, socket)
+	go a.watchQuotaChanges(ctx, socket)
 	go a.sendCodexNotices(ctx, socket)
 	fileWorkers := newFileWorkerPool(a)
 	defer fileWorkers.Close()
@@ -269,6 +277,14 @@ func (a *Agent) connected(parent context.Context) error {
 				if e := a.attach(ctx, msg); e != nil && ctx.Err() == nil {
 					log.Printf("terminal attachment %s: %v", msg.TerminalID, e)
 				}
+			}()
+		case "codex.account.login", "codex.account.status", "codex.account.cancel", "codex.account.quota", "codex.account.remove", "codex.account.clear":
+			jobs.Add(1)
+			go func() {
+				defer jobs.Done()
+				job, stop := context.WithTimeout(ctx, 32*time.Second)
+				defer stop()
+				_ = socket.JSON(a.accountCommand(parent, job, msg))
 			}()
 		case "codex.history.cancel":
 			a.historyMu.Lock()
