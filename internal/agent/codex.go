@@ -79,7 +79,11 @@ func CodexEvent(dir, id, payload string) error {
 	if err := os.MkdirAll(filepath.Join(dir, "codex-events"), 0700); err != nil {
 		return err
 	}
-	return atomicJSON(codexEventPath(dir, id), protocol.CodexObservation{TurnID: hex.EncodeToString(hash[:]), CompletedAt: time.Now().UTC().Format(time.RFC3339Nano)})
+	obs := protocol.CodexObservation{TurnID: hex.EncodeToString(hash[:]), CompletedAt: time.Now().UTC().Format(time.RFC3339Nano)}
+	if protocol.ValidThreadID(event.Thread) {
+		obs.ThreadID = event.Thread
+	}
+	return atomicJSON(codexEventPath(dir, id), obs)
 }
 
 func (s *Sessions) codexObservation(id string) *protocol.CodexObservation {

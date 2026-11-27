@@ -681,7 +681,9 @@ export class FileClient {
     path: string,
     version = "",
     limit = 5 * 1024 * 1024,
+    signal?: AbortSignal,
   ): Promise<{ entry: FileEntry; bytes: Uint8Array }> {
+    signal?.throwIfAborted();
     const read = await this.openRead(path, version);
     try {
       if (
@@ -695,6 +697,7 @@ export class FileClient {
         );
       const bytes = new Uint8Array(read.entry.size);
       for (let offset = 0; offset < bytes.length; ) {
+        signal?.throwIfAborted();
         const chunk = await this.readChunk(
           read.id,
           offset,
@@ -705,6 +708,7 @@ export class FileClient {
         bytes.set(chunk, offset);
         offset += chunk.length;
       }
+      signal?.throwIfAborted();
       return { entry: read.entry, bytes };
     } finally {
       if (!this.closed) await this.closeRead(read.id).catch(() => {});

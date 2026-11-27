@@ -116,6 +116,9 @@ type Message struct {
 	ErrorCode       string             `json:"error_code,omitempty"`
 	Prepared        bool               `json:"prepared,omitempty"`
 	WarmConnections int                `json:"warm_connections,omitempty"`
+
+	ConversationQuery *CodexConversationQuery `json:"conversation_query,omitempty"`
+	ConversationPage  *CodexConversationPage  `json:"conversation_page,omitempty"`
 }
 
 type ICECandidate struct {

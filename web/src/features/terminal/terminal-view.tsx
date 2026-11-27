@@ -4,6 +4,8 @@ import { FitAddon } from "@xterm/addon-fit";
 import {
   ArrowLeft,
   ArrowRight,
+  ArrowDownToLine,
+  List,
   TerminalSquare,
   RefreshCw,
   Maximize2,
@@ -23,6 +25,7 @@ import { TerminalFontControl } from "../../terminal-font-control";
 import { registerTerminalPressure } from "../../services/files/terminal-pressure";
 import { codexStatus } from "../../codex-status";
 import { installTerminalSelection } from "./selection";
+import { Conversation } from "./conversation";
 function sendInput(socket: TerminalTransport | null, bytes: Uint8Array) {
   if (socket?.readyState !== WebSocket.OPEN) return;
   for (let offset = 0; offset < bytes.length; offset += 16384)
@@ -71,7 +74,41 @@ export function TerminalView({
   visibleRef.current = visible && layoutVisible;
   const fontSizeRef = useRef(fontSize);
   fontSizeRef.current = fontSize;
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const historyVisible = useRef(false);
+  const hasCodex =
+    terminal.kind === "codex" ||
+    Boolean(
+      terminal.task?.codex?.managed ||
+        terminal.task?.codex_detected ||
+        terminal.task?.codex?.thread_id,
+    );
+  const canReadHistory = Boolean(
+    node?.capabilities?.includes("codex-conversation-v1"),
+  );
+  historyVisible.current =
+    historyOpen && hasCodex && visible && layoutVisible && !stopped;
+  useEffect(() => {
+    if (!visible || !layoutVisible || stopped || !hasCodex)
+      setHistoryOpen(false);
+  }, [visible, layoutVisible, stopped, hasCodex, terminal.id]);
   const focusTerminal = useCallback(() => instance.current?.focus(), []);
+  const closeReader = () => {
+    setHistoryOpen(false);
+    requestAnimationFrame(focusTerminal);
+  };
+  const navigate = (find: boolean) => {
+    closeReader();
+    if (!find) instance.current?.scrollToBottom();
+    if (readonly || socket.current?.readyState !== WebSocket.OPEN) return;
+    if (hasCodex && canReadHistory) {
+      socket.current.send(
+        JSON.stringify({ type: find ? "codex-find" : "codex-latest" }),
+      );
+    } else if (!find) {
+      socket.current.send(JSON.stringify({ type: "scroll-exit" }));
+    }
+  };
   useEffect(() => {
     if (!container.current || stopped) return;
     const term = new XTerminal({
@@ -112,7 +149,11 @@ export function TerminalView({
       historyMayBeActive = true;
     let pressure: ReturnType<typeof registerTerminalPressure> | undefined;
     const sendKeyboardInput = (bytes: Uint8Array) => {
-      if (socket.current?.readyState !== WebSocket.OPEN || currentReadonly)
+      if (
+        socket.current?.readyState !== WebSocket.OPEN ||
+        currentReadonly ||
+        historyVisible.current
+      )
         return;
       if (!wheelDispatch && historyMayBeActive) {
         socket.current.send(JSON.stringify({ type: "scroll-exit" }));
@@ -215,7 +256,7 @@ export function TerminalView({
               setConnection("connected");
               attempt = 0;
               requestAnimationFrame(() => sendSize());
-              if (visibleRef.current) term.focus();
+              if (visibleRef.current && !historyVisible.current) term.focus();
             } else if (frame.type === "error") {
               setFailure(frame.message);
               setConnection("error");
@@ -284,7 +325,7 @@ export function TerminalView({
     if (visible) {
       requestAnimationFrame(() => {
         fitRef.current();
-        instance.current?.focus();
+        if (!historyVisible.current) instance.current?.focus();
       });
     }
   }, [visible]);
@@ -337,6 +378,31 @@ export function TerminalView({
                   : "控制中"
                 : "重新连接中…"}
           </span>
+          {hasCodex && !stopped && (
+            <button
+              className="terminal-navigation"
+              title="对话定位"
+              aria-label="对话定位"
+              aria-expanded={historyOpen}
+              onClick={() =>
+                historyOpen ? closeReader() : setHistoryOpen(true)
+              }
+            >
+              <List size={16} />
+              <span>对话定位</span>
+            </button>
+          )}
+          {!stopped && (
+            <button
+              className="terminal-navigation"
+              title="回到底部"
+              aria-label="回到底部"
+              onClick={() => navigate(false)}
+            >
+              <ArrowDownToLine size={16} />
+              <span>回到底部</span>
+            </button>
+          )}
           <TerminalFontControl
             size={fontSize}
             onChange={onFontSizeChange}
@@ -393,7 +459,24 @@ export function TerminalView({
         </div>
       )}
       <div className="terminal-screen">
-        <div className="terminal-mount" ref={container} />
+        <div
+          className="terminal-mount"
+          inert={historyVisible.current}
+          ref={container}
+        />
+        {historyVisible.current && (
+          <Conversation
+            id={terminal.id}
+            available={canReadHistory && Boolean(node?.online)}
+            onClose={closeReader}
+            onLatest={() => navigate(false)}
+            onFind={
+              !readonly && canReadHistory && connection === "connected"
+                ? () => navigate(true)
+                : undefined
+            }
+          />
+        )}
       </div>
       <div className="mobile-keys">
         <button

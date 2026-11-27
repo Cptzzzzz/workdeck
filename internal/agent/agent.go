@@ -143,7 +143,7 @@ func (a *Agent) inventory(ctx context.Context, socket *protocol.Socket) error {
 	}
 	message := protocol.Message{Type: "inventory", RunUser: account.Username, Hostname: host, Platform: runtime.GOOS + "/" + runtime.GOARCH, Home: home, Shell: a.sessions.shell, Version: a.version, Hardware: a.hardwareSnapshot(), Sessions: sessions, Complete: snapshotErr == nil, BootID: a.sessions.bootID, Capabilities: []string{"terminal-purge-v1", "directories", "full-inventory", "workspace-control-v1", "workspace-files-v1", "workspace-create-v1", "workspace-rename-v1", "workspace-delete-v1", "workspace-file-direct-v1", "workspace-watch-v1", "workspace-archive-v1", "workspace-pending-v1", "codex-hooks-v1", "managed-codex-v1", "codex-history-v1", "hardware-inventory-v1"}}
 	if _, err := exec.LookPath("codex"); err == nil {
-		message.Capabilities = append(message.Capabilities, protocol.CodexAccountsCapability)
+		message.Capabilities = append(message.Capabilities, protocol.CodexAccountsCapability, protocol.CodexConversationCapability)
 	}
 	a.stateMu.Lock()
 	defer a.stateMu.Unlock()
@@ -293,9 +293,15 @@ func (a *Agent) connected(parent context.Context) error {
 			if stop != nil {
 				stop()
 			}
-		case "codex.history":
+		case "codex.history", "codex.conversation":
 			queryCtx, stop := context.WithTimeout(ctx, 9*time.Second)
 			a.historyMu.Lock()
+			if len(a.historyCancels) >= 4 {
+				a.historyMu.Unlock()
+				stop()
+				_ = socket.JSON(protocol.Message{Type: "result", RequestID: msg.RequestID, Error: "节点正在读取其他对话，请稍后重试"})
+				continue
+			}
 			if a.historyCancels == nil {
 				a.historyCancels = map[string]context.CancelFunc{}
 			}
@@ -305,11 +311,16 @@ func (a *Agent) connected(parent context.Context) error {
 			go func() {
 				defer jobs.Done()
 				defer func() { stop(); a.historyMu.Lock(); delete(a.historyCancels, msg.RequestID); a.historyMu.Unlock() }()
-				listing, e := ListCodexHistory(queryCtx, msg.Path, msg.CodexCursor)
+				result := protocol.Message{Type: "result", RequestID: msg.RequestID}
+				var e error
+				if msg.Type == "codex.conversation" {
+					result.ConversationPage, e = a.sessions.conversation(queryCtx, msg.TerminalID, msg.ConversationQuery)
+				} else {
+					result.CodexHistory, e = ListCodexHistory(queryCtx, msg.Path, msg.CodexCursor)
+				}
 				if queryCtx.Err() == context.Canceled {
 					return
 				}
-				result := protocol.Message{Type: "result", RequestID: msg.RequestID, CodexHistory: listing}
 				if e != nil {
 					result.Error = e.Error()
 				}
@@ -423,6 +434,10 @@ func (a *Agent) attachSocket(parent context.Context, msg protocol.Message, socke
 					continue
 				}
 				switch frame.Type {
+				case "codex-find", "codex-latest":
+					if a.isController(msg) && link.accepts(packet.route) {
+						a.sessions.navigateCodex(msg.TerminalID, frame.Type == "codex-find")
+					}
 				case "scroll-exit":
 					if a.isController(msg) && link.accepts(packet.route) {
 						e = a.sessions.leaveHistory(msg.TerminalID)

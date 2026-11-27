@@ -89,3 +89,65 @@ type CodexHistory struct {
 	Entries []CodexHistoryEntry `json:"entries"`
 	Cursor  string              `json:"cursor,omitempty"`
 }
+
+const CodexConversationCapability = "codex-conversation-v1"
+
+type CodexConversationQuery struct {
+	Thread string `json:"thread,omitempty"`
+	Turn   string `json:"turn,omitempty"`
+	Cursor string `json:"cursor,omitempty"`
+	Search string `json:"search,omitempty"`
+}
+
+func ValidThreadID(id string) bool {
+	if len(id) != 36 {
+		return false
+	}
+	for i, ch := range id {
+		if i == 8 || i == 13 || i == 18 || i == 23 {
+			if ch != '-' {
+				return false
+			}
+		} else if !strings.ContainsRune("0123456789abcdefABCDEF", ch) {
+			return false
+		}
+	}
+	return true
+}
+
+func (q CodexConversationQuery) Valid() bool {
+	if len(q.Cursor) > 4096 || len(q.Search) > 512 || strings.ContainsRune(q.Cursor+q.Search, 0) || q.Thread != "" && !ValidThreadID(q.Thread) {
+		return false
+	}
+	if q.Turn != "" {
+		if q.Thread == "" || len(q.Turn) > 128 || q.Search != "" {
+			return false
+		}
+		for _, c := range q.Turn {
+			if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// Conversation content travels only in a requested response, never in inventory.
+type CodexConversationPage struct {
+	Thread string             `json:"thread"`
+	Cursor string             `json:"cursor,omitempty"`
+	Turns  []CodexTurnPreview `json:"turns,omitempty"`
+	Items  []CodexVisibleItem `json:"items,omitempty"`
+}
+
+type CodexTurnPreview struct {
+	ID      string `json:"id"`
+	Prompt  string `json:"prompt"`
+	Started int64  `json:"started,omitempty"`
+}
+
+type CodexVisibleItem struct {
+	Role      string `json:"role"`
+	Text      string `json:"text"`
+	Continued bool   `json:"continued,omitempty"`
+}

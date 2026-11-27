@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' data:; style-src 'unsafe-inline' data:; img-src data:; font-src data:; media-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>HTML 预览</title>
+<script>
+  // A one-use port targets this document even if the frame later navigates.
+  // No workspace file APIs or credentials are exposed to the rendered page.
+  if (parent !== window && location.hash.length > 1) {
+    const channel = new MessageChannel();
+    channel.port1.onmessage = ({ data }) => {
+      channel.port1.close();
+      if (typeof data !== "string") return;
+      document.open();
+      document.write(data);
+      document.close();
+    };
+    parent.postMessage({ type: "workdeck-html-preview", key: location.hash.slice(1) }, "*", [channel.port2]);
+  }
+</script>
+</html>

@@ -167,6 +167,7 @@ func (h *Hub) Handler() http.Handler {
 	m.HandleFunc("POST /api/terminal-streams/{stream}/input", h.protected(h.terminalStreamInput))
 	m.HandleFunc("DELETE /api/nodes/{id}", h.protected(h.revokeNode))
 	m.HandleFunc("GET /api/nodes/{id}/codex-history", h.protected(h.nodeCodexHistory))
+	m.HandleFunc("POST /api/terminals/{id}/conversation", h.protected(h.terminalConversation))
 	m.HandleFunc("GET /api/nodes/{id}/codex-settings", h.protected(h.nodeCodexSettings))
 	m.HandleFunc("PUT /api/nodes/{id}/codex-settings", h.protected(h.nodeCodexSettings))
 	m.HandleFunc("PATCH /api/nodes/{id}", h.protected(h.renameNode))
@@ -179,6 +180,13 @@ func (h *Hub) Handler() http.Handler {
 	m.HandleFunc("GET /api/agent/standby", h.standbySocket)
 	m.HandleFunc("GET /api/agent/files", h.agentFileSocket)
 	m.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) { failure(w, 404, "接口不存在") })
+	m.HandleFunc("GET /html-preview-frame.html", func(w http.ResponseWriter, r *http.Request) {
+		// Only this empty, opaque-origin frame can execute workspace HTML.
+		w.Header().Set("Content-Security-Policy", "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' data:; style-src 'unsafe-inline' data:; img-src data:; font-src data:; media-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'")
+		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		http.ServeFile(w, r, filepath.Join(h.cfg.AssetsDir, "html-preview-frame.html"))
+	})
 	m.HandleFunc("/", h.assets)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/terminals/") && (strings.HasSuffix(r.URL.Path, "/ws") || strings.HasSuffix(r.URL.Path, "/stream")) && validStartupTrace(r.URL.Query().Get("trace")) {
@@ -917,7 +925,7 @@ func (h *Hub) command(ctx context.Context, node string, msg protocol.Message) (p
 	case <-time.After(commandWait):
 		return protocol.Message{}, errors.New("node response timeout")
 	case <-ctx.Done():
-		if msg.Type == "codex.history" {
+		if msg.Type == "codex.history" || msg.Type == "codex.conversation" {
 			go func() { _ = a.socket.JSON(protocol.Message{Type: "codex.history.cancel", RequestID: msg.RequestID}) }()
 		}
 		return protocol.Message{}, ctx.Err()
@@ -1521,7 +1529,7 @@ func (h *Hub) serveTerminalBrowser(w http.ResponseWriter, r *http.Request, l log
 					continue
 				}
 				switch f.Type {
-				case "scroll-exit":
+				case "scroll-exit", "codex-find", "codex-latest":
 					h.mu.Lock()
 					controlling := h.controllers[t.ID] == a.id
 					h.mu.Unlock()

@@ -320,6 +320,9 @@ func HandleCodexHook(dir string, input io.Reader) error {
 		_ = json.Unmarshal(b, &observation)
 	}
 	previous := observation
+	if protocol.ValidThreadID(event.Session) {
+		observation.ThreadID = event.Session
+	}
 	var nonce [16]byte
 	if _, err = rand.Read(nonce[:]); err != nil {
 		return err

@@ -28,12 +28,42 @@ func ListCodexHistory(ctx context.Context, cwd, cursor string) (*protocol.CodexH
 	if err != nil || !info.IsDir() {
 		return nil, errors.New("工作目录不存在或无法访问")
 	}
+	var listing *protocol.CodexHistory
+	err = withHistoryCall(ctx, protocol.Session{}, cwd, func(call historyCall) error {
+		var e error
+		listing, e = collectCodexHistory(call, cwd, cursor)
+		return e
+	})
+	if err == nil {
+		if account, e := serviceUser(); e == nil {
+			listing.RunUser = account.Username
+		}
+	}
+	return listing, err
+}
+
+func withHistoryCall(ctx context.Context, session protocol.Session, cwd string, query func(historyCall) error) error {
 	bin, err := exec.LookPath("codex")
 	if err != nil {
-		return nil, errors.New("节点服务账户的 PATH 中找不到 Codex")
+		return errors.New("节点服务账户的 PATH 中找不到 Codex")
 	}
-	cmd := exec.CommandContext(ctx, bin, "app-server", "--listen", "stdio://")
-	cmd.Dir = cwd
+	cmd, err := sessionCommand(ctx, session, bin, "app-server", "--listen", "stdio://")
+	if err != nil {
+		return err
+	}
+	if cwd != "" {
+		cmd.Dir = cwd
+	}
+	if owner, e := serviceUser(); e == nil && session.RunUser != "" && session.RunUser != owner.Username {
+		// A migrated session must read the original user's Codex store.
+		for _, entry := range os.Environ() {
+			key, _, _ := strings.Cut(entry, "=")
+			if strings.HasPrefix(key, "CODEX_") || strings.HasPrefix(key, "OPENAI_") {
+				continue
+			}
+			cmd.Env = append(cmd.Env, entry)
+		}
+	}
 	cmd.WaitDelay = time.Second
 	cmd.Stderr = io.Discard
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -49,17 +79,17 @@ func ListCodexHistory(ctx context.Context, cwd, cursor string) (*protocol.CodexH
 	}
 	in, err := cmd.StdinPipe()
 	if err != nil {
-		return nil, err
+		return err
 	}
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		in.Close()
-		return nil, err
+		return err
 	}
 	if err = cmd.Start(); err != nil {
 		in.Close()
 		out.Close()
-		return nil, errors.New("无法启动 Codex 历史查询")
+		return errors.New("无法启动 Codex 历史查询")
 	}
 	defer func() { _ = in.Close(); _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); _ = cmd.Wait() }()
 	scan := bufio.NewScanner(out)
@@ -95,18 +125,12 @@ func ListCodexHistory(ctx context.Context, cwd, cursor string) (*protocol.CodexH
 	}
 	var initialized json.RawMessage
 	if err = call("initialize", map[string]any{"clientInfo": map[string]string{"name": "workdeck_history", "version": "1"}, "capabilities": map[string]bool{"experimentalApi": true}}, &initialized); err != nil {
-		return nil, err
+		return err
 	}
 	if err = encoder.Encode(map[string]string{"method": "initialized"}); err != nil {
-		return nil, errors.New("Codex 查询初始化失败")
+		return errors.New("Codex 查询初始化失败")
 	}
-	listing, err := collectCodexHistory(call, cwd, cursor)
-	if err == nil {
-		if account, e := serviceUser(); e == nil {
-			listing.RunUser = account.Username
-		}
-	}
-	return listing, err
+	return query(call)
 }
 
 func historyDirectory(path string) string {

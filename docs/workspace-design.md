@@ -230,7 +230,11 @@ JSON 控制帧最多 32 KiB，目录结果按实际编码字节数分页，不�
 
 文本首批支持 UTF-8、UTF-8 BOM、LF 和 CRLF，保存保留已识别的编码与换行。其他编码和混合换行给出明确提示，不自动转码后保存。文件超出可编辑上限时提供受限预览、分段读取和下载，不创建巨大 Monaco 模型。非法 UTF-8 文件名在列表中转义展示并明确标注受限，不悄悄替换成另一个可操作的路径。
 
-Markdown 的相对图片和链接经工作区路径解析后调用同一个 FileClient，保留目录边界校验。原始 HTML 默认禁用，扩展输出使用清洗规则；外部资源不自动加载，防止预览自行发出未经用户选择的网络请求。HTML 或 SVG 文件可查看源码或按受限方式展示，不作为工作台同源脚本执行。[react-markdown 安全说明](https://github.com/remarkjs/react-markdown#security)
+Markdown 的相对图片和链接经工作区路径解析后调用同一个 FileClient，保留目录边界校验。原始 HTML 默认禁用，扩展输出使用清洗规则；外部资源不自动加载，防止预览自行发出未经用户选择的网络请求。SVG 可查看源码。[react-markdown 安全说明](https://github.com/remarkjs/react-markdown#security)
+
+HTML 文件（`.html` 和 `.htm`）在文件标签栏提供 **编辑、预览、并排** 三种视图。并排时直接渲染当前草稿。修改外部样式、脚本或图片后，点击 **刷新 HTML 预览** 重新读取依赖。工作区内的相对路径通过当前 FileClient 加载，包含本地样式的 `@import`、背景图、字体、图片和独立脚本。在同一份 HTML 草稿里继续编辑时会复用已读取的资源。
+
+预览在独立的浏览器沙箱内运行，无法访问工作台的登录信息或父页面。仅空白预览框使用专属 CSP。外部 CDN、需要后端接口或开发服务器的页面，以及需要运行时解析相对导入的模块，适合通过项目自己的开发服务器运行。单个本地依赖上限 6 MiB，每页最多 64 个依赖、合计 24 MiB，无法加载的依赖在预览上方给出提示。
 
 PDF 通过 `PDFDataRangeTransport` 把范围请求映射到 FileClient，而不是直接给查看器一个 Hub 文件 URL。按需渲染当前及附近页面，保存页码、缩放和滚动；必要的字体与 worker 从本站加载。PDF.js 的预取和文档结构会影响实际读取范围，不保证只传当前页所需字节。[PDF.js 接口](https://mozilla.github.io/pdf.js/api/draft/module-pdfjsLib.html)
 

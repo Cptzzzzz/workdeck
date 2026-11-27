@@ -44,6 +44,9 @@ const MonacoEditor = lazy(() =>
 const ConflictDiff = lazy(() =>
   import("./conflict-diff").then((m) => ({ default: m.ConflictDiff })),
 );
+const HTMLPreview = lazy(() =>
+  import("./html-preview").then((m) => ({ default: m.HTMLPreview })),
+);
 const MarkdownPreview = lazy(() =>
   import("./markdown-preview").then((m) => ({ default: m.MarkdownPreview })),
 );
@@ -1680,9 +1683,11 @@ export function WorkspaceEditor({
   const doc = controller.document;
   const preview = controller.preview;
   const markdown = !!doc && /\.(?:md|markdown|mdown)$/i.test(doc.path);
-  const [markdownMode, setMarkdownMode] = useState<
-    "edit" | "preview" | "split"
-  >("edit");
+  const html = !!doc && /\.html?$/i.test(doc.path);
+  const [htmlRevision, refreshHTML] = useState(0);
+  const [sourceMode, setSourceMode] = useState<"edit" | "preview" | "split">(
+    "edit",
+  );
   const [comparison, setComparison] = useState<ConflictSnapshot | null>(null);
   const [comparing, setComparing] = useState(false);
   const [compareError, setCompareError] = useState("");
@@ -1713,7 +1718,7 @@ export function WorkspaceEditor({
     }
   };
   useEffect(
-    () => setMarkdownMode("edit"),
+    () => setSourceMode("edit"),
     [doc?.identity.workspaceID, doc?.path],
   );
   return (
@@ -1831,26 +1836,42 @@ export function WorkspaceEditor({
             </button>
           </div>
         ))}
-        {markdown && (
-          <div className="markdown-modes" aria-label="Markdown 视图">
+        {(markdown || html) && (
+          <div
+            className="markdown-modes"
+            role="group"
+            aria-label={html ? "HTML 视图" : "Markdown 视图"}
+          >
             <button
-              className={markdownMode === "edit" ? "active" : ""}
-              onClick={() => setMarkdownMode("edit")}
+              className={sourceMode === "edit" ? "active" : ""}
+              aria-pressed={sourceMode === "edit"}
+              onClick={() => setSourceMode("edit")}
             >
               编辑
             </button>
             <button
-              className={markdownMode === "preview" ? "active" : ""}
-              onClick={() => setMarkdownMode("preview")}
+              className={sourceMode === "preview" ? "active" : ""}
+              aria-pressed={sourceMode === "preview"}
+              onClick={() => setSourceMode("preview")}
             >
               预览
             </button>
             <button
-              className={markdownMode === "split" ? "active" : ""}
-              onClick={() => setMarkdownMode("split")}
+              className={sourceMode === "split" ? "active" : ""}
+              aria-pressed={sourceMode === "split"}
+              onClick={() => setSourceMode("split")}
             >
               并排
             </button>
+            {html && sourceMode !== "edit" && (
+              <button
+                aria-label="刷新 HTML 预览"
+                title="刷新 HTML 预览"
+                onClick={() => refreshHTML((v) => v + 1)}
+              >
+                <RefreshCw size={14} />
+              </button>
+            )}
           </div>
         )}
         {layoutActions}
@@ -2034,7 +2055,7 @@ export function WorkspaceEditor({
           <div
             className={
               "workbench-code " +
-              (comparison || (markdown && markdownMode === "preview")
+              (comparison || ((markdown || html) && sourceMode === "preview")
                 ? "hidden"
                 : "")
             }
@@ -2061,9 +2082,24 @@ export function WorkspaceEditor({
               </Suspense>
             </div>
           )}
+          {!comparison && html && sourceMode !== "edit" && (
+            <Suspense
+              fallback={
+                <div className="workbench-empty">正在加载 HTML 预览…</div>
+              }
+            >
+              <HTMLPreview
+                key={JSON.stringify(doc.identity)}
+                text={doc.text}
+                path={doc.path}
+                client={controller.client}
+                revision={htmlRevision}
+              />
+            </Suspense>
+          )}
           {!comparison &&
             markdown &&
-            markdownMode !== "edit" &&
+            sourceMode !== "edit" &&
             (controller.client ? (
               <Suspense
                 fallback={

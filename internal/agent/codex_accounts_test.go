@@ -247,6 +247,7 @@ func TestInstalledCodexResumesAcrossAccountProfiles(t *testing.T) {
 	if got, err := run(b, "resume", id, "second-profile-marker"); err != nil || got != id {
 		t.Fatal("resume failed or thread ID changed", err)
 	}
+	verifyConversationFromInstalledCodex(t, ctx, id)
 	jobs := make(chan error, 2)
 	go func() { _, err := run(a, "parallel-first-marker"); jobs <- err }()
 	go func() { _, err := run(b, "parallel-second-marker"); jobs <- err }()

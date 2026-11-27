@@ -43,15 +43,23 @@ xterm.js 5.5.0 包含本项目的字宽测量与逻辑列定位补丁，见 `scr
 | @noble/hashes | 1.8.0 | [LICENSE](third_party/licenses/_noble_hashes--LICENSE.txt) |
 | @xterm/addon-fit | 0.10.0 | [LICENSE](third_party/licenses/_xterm_addon-fit--LICENSE.txt) |
 | @xterm/xterm | 5.5.0 | [LICENSE](third_party/licenses/_xterm_xterm--LICENSE.txt) |
+| client-zip | 2.5.1 | [LICENSE.txt](third_party/licenses/client-zip--LICENSE.txt.txt) |
 | lucide-react | 0.468.0 | [LICENSE](third_party/licenses/lucide-react--LICENSE.txt) |
 | monaco-editor | 0.52.2 | [LICENSE](third_party/licenses/monaco-editor--LICENSE.txt) |
+| parse5 | 7.3.0 | [LICENSE](third_party/licenses/parse5--LICENSE.txt) |
 | pdfjs-dist | 4.10.38 | [LICENSE](third_party/licenses/pdfjs-dist--LICENSE.txt), [LICENSE_FOXIT](third_party/licenses/pdfjs-dist--LICENSE_FOXIT.txt), [LICENSE_LIBERATION](third_party/licenses/pdfjs-dist--LICENSE_LIBERATION.txt) |
+| postcss-value-parser | 4.2.0 | [LICENSE](third_party/licenses/postcss-value-parser--LICENSE.txt) |
+| postcss | 8.5.32 | [LICENSE](third_party/licenses/postcss--LICENSE.txt) |
 | react-dom | 19.3.1 | [LICENSE](third_party/licenses/react-dom--LICENSE.txt) |
 | react-markdown | 10.1.0 | [license](third_party/licenses/react-markdown--license.txt) |
 | react | 19.3.1 | [LICENSE](third_party/licenses/react--LICENSE.txt) |
 | rehype-sanitize | 6.0.0 | [license](third_party/licenses/rehype-sanitize--license.txt) |
 | remark-gfm | 4.0.1 | [license](third_party/licenses/remark-gfm--license.txt) |
+| entities | 6.0.1 | [LICENSE](third_party/licenses/entities--LICENSE.txt) |
 | @napi-rs/canvas | 0.1.100 | [LICENSE](third_party/licenses/_napi-rs_canvas--LICENSE.txt) |
+| nanoid | 3.3.20 | [LICENSE](third_party/licenses/nanoid--LICENSE.txt) |
+| picocolors | 1.1.1 | [LICENSE](third_party/licenses/picocolors--LICENSE.txt) |
+| source-map-js | 1.2.2 | [LICENSE](third_party/licenses/source-map-js--LICENSE.txt) |
 | scheduler | 0.28.0 | [LICENSE](third_party/licenses/scheduler--LICENSE.txt) |
 | @types/hast | 3.0.5 | [LICENSE](third_party/licenses/_types_hast--LICENSE.txt) |
 | @types/mdast | 4.0.4 | [LICENSE](third_party/licenses/_types_mdast--LICENSE.txt) |
@@ -112,7 +120,6 @@ xterm.js 5.5.0 包含本项目的字宽测量与逻辑列定位补丁，见 `scr
 | micromark-util-combine-extensions | 2.0.1 | [license](third_party/licenses/micromark-util-combine-extensions--license.txt) |
 | @types/estree-jsx | 1.0.5 | [LICENSE](third_party/licenses/_types_estree-jsx--LICENSE.txt) |
 | ccount | 2.0.1 | [license](third_party/licenses/ccount--license.txt) |
-| client-zip | 2.5.1 | [LICENSE.txt](third_party/licenses/client-zip--LICENSE.txt.txt) |
 | parse-entities | 4.0.2 | [license](third_party/licenses/parse-entities--license.txt) |
 | stringify-entities | 4.0.4 | [license](third_party/licenses/stringify-entities--license.txt) |
 | unist-util-stringify-position | 4.0.0 | [license](third_party/licenses/unist-util-stringify-position--license.txt) |
