@@ -203,4 +203,5 @@ type Frame struct {
 	RTCTrickle        bool               `json:"rtc_trickle,omitempty"`
 	RTCPaths          bool               `json:"rtc_paths,omitempty"`
 	Candidate         *ICECandidate      `json:"candidate,omitempty"`
+	Jump              *CodexJump         `json:"jump,omitempty"`
 }

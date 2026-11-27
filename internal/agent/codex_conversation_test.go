@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -60,10 +61,12 @@ func TestConversationPaginatesLongMessagesWithoutToolOrOtherTurnOutput(t *testin
 	}
 }
 
-func verifyConversationFromInstalledCodex(t *testing.T, ctx context.Context, thread string) {
+func verifyConversationFromInstalledCodex(t *testing.T, ctx context.Context, thread, profile, cwd string) {
 	t.Helper()
 	s := &Sessions{dir: t.TempDir()}
-	id := strings.Repeat("a", 48)
+	var nonce [24]byte
+	rand.Read(nonce[:])
+	id := hex.EncodeToString(nonce[:])
 	for _, dir := range []string{"sessions", "codex-events"} {
 		if err := os.MkdirAll(filepath.Join(s.dir, dir), 0700); err != nil {
 			t.Fatal(err)
@@ -94,6 +97,9 @@ func verifyConversationFromInstalledCodex(t *testing.T, ctx context.Context, thr
 	if !prompt || !reply {
 		t.Fatal("historical user/assistant messages missing from real Codex fixture")
 	}
+	t.Run("native viewport", func(t *testing.T) {
+		verifyNativeViewport(t, ctx, s, id, protocol.CodexJump{Thread: thread, Turn: matches.Turns[0].ID}, profile, cwd)
+	})
 }
 
 func TestConversationNavigationInTmux(t *testing.T) {

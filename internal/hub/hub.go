@@ -1529,12 +1529,17 @@ func (h *Hub) serveTerminalBrowser(w http.ResponseWriter, r *http.Request, l log
 					continue
 				}
 				switch f.Type {
-				case "scroll-exit", "codex-find", "codex-latest":
+				case "scroll-exit", "codex-find", "codex-latest", "codex-jump", "codex-jump-cancel":
+					if f.Type == "codex-jump" && (!protocol.ValidThreadID(f.ID) || !f.Jump.Valid()) || f.Type == "codex-jump-cancel" && !protocol.ValidThreadID(f.ID) {
+						continue
+					}
 					h.mu.Lock()
 					controlling := h.controllers[t.ID] == a.id
 					h.mu.Unlock()
 					if !a.readonly && controlling {
 						e = data.JSON(f)
+					} else if f.Type == "codex-jump" {
+						e = browser.JSON(protocol.Frame{Type: "codex-jump-result", ID: f.ID, Message: "请先取得当前终端的控制权"})
 					}
 				case "probe", "rtc-offer", "rtc-candidate", "rtc-trace", "rtc-path-offer", "rtc-path-promote", "rtc-path-close", "route-request", "route-commit":
 					if f.Type == "rtc-offer" {

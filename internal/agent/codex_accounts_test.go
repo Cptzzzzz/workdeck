@@ -192,6 +192,7 @@ func TestInstalledCodexResumesAcrossAccountProfiles(t *testing.T) {
 	}))
 	defer server.Close()
 	config := fmt.Sprintf("model=\"gpt-5.4\"\nmodel_provider=\"localtest\"\n[model_providers.localtest]\nname=\"fixture\"\nbase_url=%q\nwire_api=\"responses\"\nrequires_openai_auth=true\nsupports_websockets=false\nrequest_max_retries=0\nstream_max_retries=0\n", server.URL+"/v1")
+	config += fmt.Sprintf("\n[projects.%q]\ntrust_level=\"trusted\"\n", work)
 	if err = os.WriteFile(filepath.Join(canonical, "config.toml"), []byte(config), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -247,7 +248,7 @@ func TestInstalledCodexResumesAcrossAccountProfiles(t *testing.T) {
 	if got, err := run(b, "resume", id, "second-profile-marker"); err != nil || got != id {
 		t.Fatal("resume failed or thread ID changed", err)
 	}
-	verifyConversationFromInstalledCodex(t, ctx, id)
+	verifyConversationFromInstalledCodex(t, ctx, id, b, work)
 	jobs := make(chan error, 2)
 	go func() { _, err := run(a, "parallel-first-marker"); jobs <- err }()
 	go func() { _, err := run(b, "parallel-second-marker"); jobs <- err }()

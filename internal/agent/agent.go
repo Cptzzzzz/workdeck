@@ -143,7 +143,7 @@ func (a *Agent) inventory(ctx context.Context, socket *protocol.Socket) error {
 	}
 	message := protocol.Message{Type: "inventory", RunUser: account.Username, Hostname: host, Platform: runtime.GOOS + "/" + runtime.GOARCH, Home: home, Shell: a.sessions.shell, Version: a.version, Hardware: a.hardwareSnapshot(), Sessions: sessions, Complete: snapshotErr == nil, BootID: a.sessions.bootID, Capabilities: []string{"terminal-purge-v1", "directories", "full-inventory", "workspace-control-v1", "workspace-files-v1", "workspace-create-v1", "workspace-rename-v1", "workspace-delete-v1", "workspace-file-direct-v1", "workspace-watch-v1", "workspace-archive-v1", "workspace-pending-v1", "codex-hooks-v1", "managed-codex-v1", "codex-history-v1", "hardware-inventory-v1"}}
 	if _, err := exec.LookPath("codex"); err == nil {
-		message.Capabilities = append(message.Capabilities, protocol.CodexAccountsCapability, protocol.CodexConversationCapability)
+		message.Capabilities = append(message.Capabilities, protocol.CodexAccountsCapability, protocol.CodexConversationCapability, protocol.CodexNativeJumpCapability)
 	}
 	a.stateMu.Lock()
 	defer a.stateMu.Unlock()
@@ -410,6 +410,21 @@ func (a *Agent) attachSocket(parent context.Context, msg protocol.Message, socke
 	ack := make(chan int, 128)
 	errorsCh := make(chan error, 2)
 	go func() {
+		// A jump can scan older history while input ACKs and terminal output keep
+		// flowing. A new keyboard gesture always wins over pending navigation.
+		var jumpID string
+		var stopJump context.CancelFunc
+		var jumpInput sync.Mutex
+		cancelJump := func() {
+			if stopJump == nil {
+				return
+			}
+			stopJump()
+			jumpInput.Lock()
+			jumpInput.Unlock()
+			jumpID, stopJump = "", nil
+		}
+		defer cancelJump()
 		for {
 			var packet linkPacket
 			select {
@@ -427,6 +442,7 @@ func (a *Agent) attachSocket(parent context.Context, msg protocol.Message, socke
 					errorsCh <- errors.New("input too large")
 					return
 				}
+				cancelJump()
 				_, e = f.Write(b)
 			} else if kind == websocket.TextMessage {
 				var frame protocol.Frame
@@ -434,12 +450,57 @@ func (a *Agent) attachSocket(parent context.Context, msg protocol.Message, socke
 					continue
 				}
 				switch frame.Type {
+				case "codex-jump":
+					if !protocol.ValidThreadID(frame.ID) || !frame.Jump.Valid() {
+						continue
+					}
+					if !a.isController(msg) || !link.accepts(packet.route) {
+						_ = socket.JSON(protocol.Frame{Type: "codex-jump-result", ID: frame.ID, Message: "请先取得当前终端的控制权"})
+						continue
+					}
+					cancelJump()
+					job, stop := context.WithTimeout(ctx, 30*time.Second)
+					jumpID, stopJump = frame.ID, stop
+					go func(request string, target *protocol.CodexJump) {
+						defer stop()
+						guard := func(apply func() error) error {
+							jumpInput.Lock()
+							defer jumpInput.Unlock()
+							if job.Err() != nil {
+								return job.Err()
+							}
+							if !a.isController(msg) {
+								return errors.New("终端控制权已转移")
+							}
+							return apply()
+						}
+						err := a.sessions.jumpCodex(job, msg.TerminalID, request, target, guard)
+						result := protocol.Frame{Type: "codex-jump-result", ID: request}
+						switch {
+						case ctx.Err() != nil:
+							return
+						case errors.Is(job.Err(), context.DeadlineExceeded):
+							result.Message = "定位超时，可以重试或使用原生查找"
+						case job.Err() != nil:
+							result.Message = "本次定位已取消"
+						case err != nil:
+							result.Message = err.Error()
+						}
+						// Signaling stays on the authenticated relay even during a data-path switch.
+						_ = socket.JSON(result)
+					}(frame.ID, frame.Jump)
+				case "codex-jump-cancel":
+					if jumpID == frame.ID {
+						cancelJump()
+					}
 				case "codex-find", "codex-latest":
 					if a.isController(msg) && link.accepts(packet.route) {
+						cancelJump()
 						a.sessions.navigateCodex(msg.TerminalID, frame.Type == "codex-find")
 					}
 				case "scroll-exit":
 					if a.isController(msg) && link.accepts(packet.route) {
+						cancelJump()
 						e = a.sessions.leaveHistory(msg.TerminalID)
 					}
 				case "rtc-offer":

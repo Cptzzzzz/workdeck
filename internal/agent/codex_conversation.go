@@ -64,9 +64,24 @@ func (s *Sessions) conversation(ctx context.Context, id string, q *protocol.Code
 	if !validID(id) || q == nil || !q.Valid() {
 		return nil, errors.New("对话查询参数无效")
 	}
+	session, thread, err := s.boundConversation(id, q.Thread)
+	if err != nil {
+		return nil, err
+	}
+	page := &protocol.CodexConversationPage{Thread: thread}
+	err = withHistoryCall(ctx, session, "", func(call historyCall) error {
+		if q.Turn != "" {
+			return conversationItems(call, page, *q)
+		}
+		return conversationTurns(call, page, *q)
+	})
+	return page, err
+}
+
+func (s *Sessions) boundConversation(id, expected string) (protocol.Session, string, error) {
 	session, err := s.read(id)
 	if err != nil || session.ID != id || session.State == "closed" {
-		return nil, errors.New("终端已关闭或不存在")
+		return session, "", errors.New("终端已关闭或不存在")
 	}
 	thread := ""
 	if obs := s.codexObservation(id); obs != nil {
@@ -81,35 +96,37 @@ func (s *Sessions) conversation(ctx context.Context, id string, q *protocol.Code
 		}
 	}
 	if !protocol.ValidThreadID(thread) {
-		return nil, errors.New("尚未取得当前 Codex 对话标识，可以使用终端原文查找")
+		return session, "", errors.New("尚未取得当前 Codex 对话标识，可以使用终端原文查找")
 	}
-	if q.Thread != "" && q.Thread != thread {
-		return nil, errors.New("终端已切换对话，请重新打开对话目录")
+	if expected != "" && expected != thread {
+		return session, "", errors.New("终端已切换对话，请重新打开对话目录")
 	}
-	page := &protocol.CodexConversationPage{Thread: thread}
-	err = withHistoryCall(ctx, session, "", func(call historyCall) error {
-		if q.Turn != "" {
-			return conversationItems(call, page, *q)
-		}
-		return conversationTurns(call, page, *q)
-	})
-	return page, err
+	return session, thread, nil
+}
+
+type conversationTurn struct {
+	ID      string             `json:"id"`
+	Started int64              `json:"startedAt"`
+	Items   []conversationItem `json:"items"`
+}
+type turnSummaries struct {
+	Data []conversationTurn `json:"data"`
+	Next string             `json:"nextCursor"`
+}
+
+func listTurnSummaries(call historyCall, thread, cursor string, limit int) (turnSummaries, error) {
+	var result turnSummaries
+	params := map[string]any{"threadId": thread, "limit": limit, "itemsView": "summary", "sortDirection": "desc"}
+	if cursor != "" {
+		params["cursor"] = cursor
+	}
+	err := call("thread/turns/list", params, &result)
+	return result, err
 }
 
 func conversationTurns(call historyCall, page *protocol.CodexConversationPage, q protocol.CodexConversationQuery) error {
-	var result struct {
-		Data []struct {
-			ID      string             `json:"id"`
-			Started int64              `json:"startedAt"`
-			Items   []conversationItem `json:"items"`
-		} `json:"data"`
-		Next string `json:"nextCursor"`
-	}
-	params := map[string]any{"threadId": page.Thread, "limit": 20, "itemsView": "summary", "sortDirection": "desc"}
-	if q.Cursor != "" {
-		params["cursor"] = q.Cursor
-	}
-	if err := call("thread/turns/list", params, &result); err != nil {
+	result, err := listTurnSummaries(call, page.Thread, q.Cursor, 20)
+	if err != nil {
 		return err
 	}
 	needle := strings.ToLower(strings.TrimSpace(q.Search))
@@ -229,8 +246,7 @@ func conversationItems(call historyCall, page *protocol.CodexConversationPage, q
 	return nil
 }
 
-// Navigation is restricted to the attached controller. Never write a search
-// string, Enter or Escape into the running application.
+// These toolbar shortcuts do not provide any text to the foreground process.
 func (s *Sessions) navigateCodex(id string, find bool) {
 	info, err := s.tmuxRun(id, "display-message", "-p", "-t", "main:0.0", "#{pane_pid}:#{alternate_on}:#{pane_current_command}")
 	if err != nil {
@@ -246,10 +262,8 @@ func (s *Sessions) navigateCodex(id string, find bool) {
 	}
 	// A shell may have a background Codex while a different program owns the
 	// foreground. Only send navigation keys to Codex or its terminal wrapper.
-	command := fields[2]
-	codexCommand := command == "codex" || strings.HasPrefix(command, "codex-")
-	wrapper := fields[1] == "1" && (command == "workdeck" || command == "node")
-	if !(codexCommand || wrapper) || !codexProcesses().hasCodex(pid) {
+	pane := nativeScreen{command: fields[2], alternate: fields[1] == "1"}
+	if !pane.codexForeground() || !codexProcesses().hasCodex(pid) {
 		if !find {
 			_ = s.leaveHistory(id)
 		}

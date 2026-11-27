@@ -75,6 +75,13 @@ export function TerminalView({
   const fontSizeRef = useRef(fontSize);
   fontSizeRef.current = fontSize;
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [locating, setLocating] = useState(""),
+    [jumpError, setJumpError] = useState("");
+  const pendingJump = useRef<{
+    id: string;
+    socket: TerminalTransport;
+    timer: number;
+  } | null>(null);
   const historyVisible = useRef(false);
   const hasCodex =
     terminal.kind === "codex" ||
@@ -86,28 +93,64 @@ export function TerminalView({
   const canReadHistory = Boolean(
     node?.capabilities?.includes("codex-conversation-v1"),
   );
+  const nativeJump = Boolean(
+    node?.capabilities?.includes("codex-native-jump-v1"),
+  );
   historyVisible.current =
     historyOpen && hasCodex && visible && layoutVisible && !stopped;
-  useEffect(() => {
-    if (!visible || !layoutVisible || stopped || !hasCodex)
-      setHistoryOpen(false);
-  }, [visible, layoutVisible, stopped, hasCodex, terminal.id]);
   const focusTerminal = useCallback(() => instance.current?.focus(), []);
-  const closeReader = () => {
+  const clearJump = useCallback((cancel: boolean) => {
+    const pending = pendingJump.current;
+    if (!pending) return;
+    pendingJump.current = null;
+    window.clearTimeout(pending.timer);
+    if (cancel && pending.socket.readyState === WebSocket.OPEN)
+      pending.socket.send(
+        JSON.stringify({ type: "codex-jump-cancel", id: pending.id }),
+      );
+    setLocating("");
+  }, []);
+  const closePicker = useCallback(() => {
+    clearJump(true);
+    setJumpError("");
     setHistoryOpen(false);
     requestAnimationFrame(focusTerminal);
+  }, [clearJump, focusTerminal]);
+  useEffect(() => {
+    if (!visible || !layoutVisible || stopped || !hasCodex) {
+      clearJump(true);
+      setHistoryOpen(false);
+      setJumpError("");
+    }
+  }, [visible, layoutVisible, stopped, hasCodex, terminal.id, clearJump]);
+  useEffect(() => () => clearJump(true), [terminal.id, clearJump]);
+  const jumpToTurn = (thread: string, turn: string) => {
+    const ws = socket.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN || readonly || !nativeJump)
+      return;
+    clearJump(true);
+    const id = crypto.randomUUID();
+    setLocating(turn);
+    setJumpError("");
+    const timer = window.setTimeout(() => {
+      if (pendingJump.current?.id === id) {
+        clearJump(true);
+        setJumpError("节点未确认定位，请重试");
+      }
+    }, 35000);
+    pendingJump.current = { id, socket: ws, timer };
+    ws.send(JSON.stringify({ type: "codex-jump", id, jump: { thread, turn } }));
   };
   const navigate = (find: boolean) => {
-    closeReader();
+    closePicker();
     if (!find) instance.current?.scrollToBottom();
     if (readonly || socket.current?.readyState !== WebSocket.OPEN) return;
-    if (hasCodex && canReadHistory) {
+    if (hasCodex && canReadHistory)
       socket.current.send(
         JSON.stringify({ type: find ? "codex-find" : "codex-latest" }),
       );
-    } else if (!find) {
+    else if (!find)
       socket.current.send(JSON.stringify({ type: "scroll-exit" }));
-    }
   };
   useEffect(() => {
     if (!container.current || stopped) return;
@@ -222,6 +265,10 @@ export function TerminalView({
     fitRef.current = () => sendSize(true);
     const connect = (takeover = false) => {
       if (disposed) return;
+      if (pendingJump.current) {
+        clearJump(true);
+        setJumpError("终端连接已更换，请重新选择提问");
+      }
       generation++;
       const gen = generation;
       if (retry) clearTimeout(retry);
@@ -247,6 +294,22 @@ export function TerminalView({
         if (typeof e.data === "string") {
           try {
             const frame = JSON.parse(e.data);
+            if (frame.type === "codex-jump-result") {
+              if (
+                pendingJump.current?.id !== frame.id ||
+                pendingJump.current?.socket !== ws
+              )
+                return;
+              clearJump(false);
+              setJumpError(frame.message || "");
+              if (!frame.message) {
+                setHistoryOpen(false);
+                term.scrollToBottom();
+                if (visibleRef.current)
+                  requestAnimationFrame(() => term.focus());
+              }
+              return;
+            }
             if (frame.type === "ready") {
               term.reset();
               historyMayBeActive = true;
@@ -273,6 +336,10 @@ export function TerminalView({
       };
       ws.onclose = () => {
         if (disposed || gen !== generation) return;
+        if (pendingJump.current?.socket === ws) {
+          clearJump(false);
+          setJumpError("终端连接已断开，请重连后重试");
+        }
         currentPressure.close();
         setConnection("disconnected");
         retry = setTimeout(
@@ -320,7 +387,7 @@ export function TerminalView({
       instance.current = null;
       inputRef.current = () => {};
     };
-  }, [terminal.id, stopped]);
+  }, [terminal.id, stopped, clearJump]);
   useEffect(() => {
     if (visible) {
       requestAnimationFrame(() => {
@@ -384,9 +451,14 @@ export function TerminalView({
               title="对话定位"
               aria-label="对话定位"
               aria-expanded={historyOpen}
-              onClick={() =>
-                historyOpen ? closeReader() : setHistoryOpen(true)
-              }
+              data-codex-index-toggle
+              onClick={() => {
+                if (historyOpen) closePicker();
+                else {
+                  setJumpError("");
+                  setHistoryOpen(true);
+                }
+              }}
             >
               <List size={16} />
               <span>对话定位</span>
@@ -468,7 +540,20 @@ export function TerminalView({
           <Conversation
             id={terminal.id}
             available={canReadHistory && Boolean(node?.online)}
-            onClose={closeReader}
+            onClose={closePicker}
+            canJump={nativeJump && !readonly && connection === "connected"}
+            hint={
+              readonly && connection === "connected"
+                ? "当前为只读连接，接管终端后可以跳转到原文。"
+                : !nativeJump
+                  ? "升级节点后可直接跳转，当前可使用原生查找。"
+                  : connection !== "connected"
+                    ? "正在等待终端连接…"
+                    : ""
+            }
+            onJump={jumpToTurn}
+            locating={locating}
+            jumpError={jumpError}
             onLatest={() => navigate(false)}
             onFind={
               !readonly && canReadHistory && connection === "connected"

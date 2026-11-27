@@ -91,6 +91,16 @@ type CodexHistory struct {
 }
 
 const CodexConversationCapability = "codex-conversation-v1"
+const CodexNativeJumpCapability = "codex-native-jump-v1"
+
+type CodexJump struct {
+	Thread string `json:"thread"`
+	Turn   string `json:"turn"`
+}
+
+func (j *CodexJump) Valid() bool {
+	return j != nil && j.Turn != "" && (CodexConversationQuery{Thread: j.Thread, Turn: j.Turn}).Valid()
+}
 
 type CodexConversationQuery struct {
 	Thread string `json:"thread,omitempty"`

@@ -20,7 +20,7 @@ function navigation(page: Page) {
   );
   return frames;
 }
-test("按轮次搜索和返回实时终端保留连接，只读设备可以独立浏览", async ({
+test("提问列表仅取索引，跳转使用当前终端，拒绝未绑定线程和只读操作", async ({
   page,
   context,
 }) => {
@@ -66,6 +66,7 @@ test("按轮次搜索和返回实时终端保留连接，只读设备可以独�
               capabilities: [
                 ...(node.capabilities || []),
                 "codex-conversation-v1",
+                "codex-native-jump-v1",
               ],
             },
           ],
@@ -81,24 +82,7 @@ test("按轮次搜索和返回实时终端保留连接，只读设备可以独�
       calls.push(q);
       expect(r.request().method()).toBe("POST");
       expect(new URL(r.request().url()).search).toBe("");
-      if (q.turn) {
-        expect(q.thread).toBe(thread);
-        return r.fulfill({
-          json: {
-            thread,
-            items: [
-              {
-                role: "user",
-                text: q.turn === "old" ? "第一次规划" : "当前进展",
-              },
-              {
-                role: "assistant",
-                text: q.turn === "old" ? "旧轮的回复" : "刚完成的回复",
-              },
-            ],
-          },
-        });
-      }
+      expect(q.turn).toBeUndefined();
       if (q.search && !q.cursor)
         return r.fulfill({ json: { thread, cursor: "earlier" } });
       const old = Boolean(q.cursor);
@@ -129,42 +113,52 @@ test("按轮次搜索和返回实时终端保留连接，只读设备可以独�
       .locator(".terminal-mount")
       .evaluate((e) => e.setAttribute("data-connection-test", "original"));
     await page.getByRole("button", { name: "对话定位", exact: true }).click();
-    const reader = page.getByRole("region", { name: "Codex 对话定位" });
-    await expect(reader.getByText("刚完成的回复")).toBeVisible();
-    await reader.getByRole("button", { name: "加载更早的提问" }).click();
-    await reader.getByRole("button", { name: /第一次规划/ }).click();
-    await expect(reader.getByText("旧轮的回复")).toBeVisible();
-    await reader.getByRole("button", { name: "下一轮（更新）" }).click();
-    await expect(reader.getByText("刚完成的回复")).toBeVisible();
-    await reader.getByRole("textbox", { name: "搜索提问" }).fill("规划");
-    await expect(reader.getByText("旧轮的回复")).toBeVisible();
-    expect(
-      calls.some((q) => q.search === "规划" && q.cursor === "earlier"),
-    ).toBe(true);
+    const picker = page.getByRole("dialog", { name: "定位到 Codex 原文" });
+    await expect(picker.getByText("当前进展")).toBeVisible();
+    await picker.getByRole("button", { name: "加载更早的提问" }).click();
+    await expect(picker.getByText("第一次规划")).toBeVisible();
+    await picker.getByRole("textbox", { name: "搜索提问" }).fill("规划");
+    await expect
+      .poll(() =>
+        calls.some((q) => q.search === "规划" && q.cursor === "earlier"),
+      )
+      .toBe(true);
     expect(controllerFrames).toEqual([]);
+    await picker
+      .getByRole("button", { name: "跳转到原文：第一次规划" })
+      .click();
+    await expect(picker.getByRole("alert")).toContainText("对话标识");
+    expect(controllerFrames).toEqual(["codex-jump"]);
+    await expect(page.locator(".terminal-mount")).toBeVisible();
+
     const viewer = await context.newPage(),
       viewerFrames = navigation(viewer);
     await open(viewer);
     await expect(viewer.locator(".terminal-state")).toHaveText("只读连接");
     await viewer.getByRole("button", { name: "对话定位", exact: true }).click();
-    await expect(viewer.getByText("刚完成的回复")).toBeVisible();
     await expect(
-      viewer.getByRole("button", { name: "在终端原文中查找" }),
-    ).toHaveCount(0);
+      viewer.getByRole("button", { name: "跳转到原文：当前进展" }),
+    ).toBeDisabled();
+    await expect(viewer.getByText(/接管终端后可以跳转/)).toBeVisible();
+    await expect(viewer.getByRole("button", { name: "原生查找" })).toHaveCount(
+      0,
+    );
     await viewer.getByRole("button", { name: "回到底部", exact: true }).click();
     await expect(
-      viewer.getByRole("region", { name: "Codex 对话定位" }),
+      viewer.getByRole("dialog", { name: "定位到 Codex 原文" }),
     ).toHaveCount(0);
     expect(viewerFrames).toEqual([]);
     await viewer.close();
     await page.getByRole("button", { name: "回到底部", exact: true }).click();
-    await expect(reader).toHaveCount(0);
-    await expect.poll(() => controllerFrames).toEqual(["codex-latest"]);
-    await page.getByRole("button", { name: "对话定位", exact: true }).click();
-    await reader.getByRole("button", { name: "在终端原文中查找" }).click();
+    await expect(picker).toHaveCount(0);
     await expect
       .poll(() => controllerFrames)
-      .toEqual(["codex-latest", "codex-find"]);
+      .toEqual(["codex-jump", "codex-latest"]);
+    await page.getByRole("button", { name: "对话定位", exact: true }).click();
+    await picker.getByRole("button", { name: "原生查找" }).click();
+    await expect
+      .poll(() => controllerFrames)
+      .toEqual(["codex-jump", "codex-latest", "codex-find"]);
     await expect(page.locator(".terminal-mount")).toHaveAttribute(
       "data-connection-test",
       "original",
@@ -173,7 +167,7 @@ test("按轮次搜索和返回实时终端保留连接，只读设备可以独�
       await page.evaluate(() =>
         JSON.stringify({ ...localStorage, ...sessionStorage }),
       ),
-    ).not.toContain("旧轮的回复");
+    ).not.toContain("第一次规划");
   } finally {
     await page.request.delete("/api/terminals/" + terminal.id, { headers });
   }
