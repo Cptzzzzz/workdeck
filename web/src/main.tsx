@@ -71,6 +71,7 @@ import {
 import {
   SessionsPanel,
   NodesPanel,
+  CodexUpdateButton,
   AccountPanel,
   SettingsPanel,
 } from "./features/management/panels";
@@ -1304,6 +1305,7 @@ function App() {
               <span>{selected.platform}</span>
               {selected.run_user && <span>运行用户：{selected.run_user}</span>}
               <div className="node-actions">
+                <CodexUpdateButton node={selected} />
                 <button
                   aria-label="重命名节点"
                   onClick={() => void renameNode(selected)}

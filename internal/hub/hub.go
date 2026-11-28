@@ -172,6 +172,7 @@ func (h *Hub) Handler() http.Handler {
 	m.HandleFunc("PUT /api/nodes/{id}/codex-settings", h.protected(h.nodeCodexSettings))
 	m.HandleFunc("PATCH /api/nodes/{id}", h.protected(h.renameNode))
 	m.HandleFunc("POST /api/nodes/{id}/codex-hooks", h.protected(h.installNodeCodexHooks))
+	m.HandleFunc("POST /api/nodes/{id}/codex-cli", h.protected(h.installNodeCodexCLI))
 	m.HandleFunc("DELETE /api/nodes/{id}/codex-hooks", h.protected(h.installNodeCodexHooks))
 	m.HandleFunc("GET /api/nodes/{id}/directories", h.protected(h.directories))
 	m.HandleFunc("POST /api/agent/enroll", h.enroll)
@@ -433,6 +434,21 @@ func (h *Hub) installNodeCodexHooks(w http.ResponseWriter, r *http.Request, l lo
 		return
 	}
 	respond(w, 200, map[string]bool{"ok": true})
+}
+
+func (h *Hub) installNodeCodexCLI(w http.ResponseWriter, r *http.Request, l login) {
+	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Minute)
+	defer cancel()
+	result, err := h.command(ctx, r.PathValue("id"), protocol.Message{Type: "codex.cli.install"})
+	if err != nil {
+		failure(w, 503, "节点离线或安装超时，请检查节点连接")
+		return
+	}
+	if result.Error != "" {
+		failure(w, 400, result.Error)
+		return
+	}
+	respond(w, 200, map[string]string{"version": result.Version})
 }
 
 type codexDB interface {
@@ -915,6 +931,9 @@ func (h *Hub) command(ctx context.Context, node string, msg protocol.Message) (p
 	commandWait := 12 * time.Second
 	if strings.HasPrefix(msg.Type, "codex.account.") {
 		commandWait = 35 * time.Second
+	}
+	if msg.Type == "codex.cli.install" {
+		commandWait = 4 * time.Minute
 	}
 	if msg.Type == "create" || msg.Type == "close" || msg.Type == "purge" {
 		commandWait = 45 * time.Second

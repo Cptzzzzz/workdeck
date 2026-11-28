@@ -23,6 +23,7 @@ import (
 
 type Agent struct {
 	accountMu         sync.Mutex
+	codexInstallMu    sync.Mutex
 	flows             map[string]*deviceFlow
 	workspaceMutation sync.Mutex
 	noticeMu          sync.Mutex
@@ -142,6 +143,7 @@ func (a *Agent) inventory(ctx context.Context, socket *protocol.Socket) error {
 		return err
 	}
 	message := protocol.Message{Type: "inventory", RunUser: account.Username, Hostname: host, Platform: runtime.GOOS + "/" + runtime.GOARCH, Home: home, Shell: a.sessions.shell, Version: a.version, Hardware: a.hardwareSnapshot(), Sessions: sessions, Complete: snapshotErr == nil, BootID: a.sessions.bootID, Capabilities: []string{"terminal-purge-v1", "directories", "full-inventory", "workspace-control-v1", "workspace-files-v1", "workspace-create-v1", "workspace-rename-v1", "workspace-delete-v1", "workspace-file-direct-v1", "workspace-watch-v1", "workspace-archive-v1", "workspace-pending-v1", "codex-hooks-v1", "managed-codex-v1", "codex-history-v1", "hardware-inventory-v1"}}
+	message.Capabilities = append(message.Capabilities, "codex-cli-install-v1")
 	if _, err := exec.LookPath("codex"); err == nil {
 		message.Capabilities = append(message.Capabilities, protocol.CodexAccountsCapability, protocol.CodexConversationCapability, protocol.CodexNativeJumpCapability)
 	}
@@ -214,6 +216,24 @@ func (a *Agent) connected(parent context.Context) error {
 					go func() { defer jobs.Done(); a.warmLoop(ctx, &jobs) }()
 				}
 			}
+		case "codex.cli.install":
+			jobs.Add(1)
+			go func() {
+				defer jobs.Done()
+				a.codexInstallMu.Lock()
+				defer a.codexInstallMu.Unlock()
+				job, stop := context.WithTimeout(ctx, 4*time.Minute)
+				defer stop()
+				version, e := installCodexCLI(job)
+				result := protocol.Message{Type: "result", RequestID: msg.RequestID, Version: version}
+				if e != nil {
+					result.Error = e.Error()
+				}
+				_ = socket.JSON(result)
+				if e == nil {
+					_ = a.inventory(ctx, socket)
+				}
+			}()
 		case "codex.install", "codex.remove":
 			jobs.Add(1)
 			go func() {

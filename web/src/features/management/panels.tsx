@@ -13,6 +13,7 @@ import type { ComputeNode, TerminalRecord } from "../../types";
 import { codexStatus, isCodexTask } from "../../codex-status";
 import { FeishuSettings } from "./feishu-settings";
 import { HardwareDetails } from "./hardware-details";
+import { api } from "../../services/api";
 import {
   DEFAULT_FONT_SIZE,
   MAX_FONT_SIZE,
@@ -190,6 +191,51 @@ export function SessionsPanel({
   );
 }
 
+export function CodexUpdateButton({ node }: { node: ComputeNode }) {
+  const [updating, setUpdating] = useState(false);
+  const [message, setMessage] = useState("");
+  async function updateCodex() {
+    setUpdating(true);
+    setMessage("");
+    try {
+      const result = await api<{ version: string }>(
+        `/nodes/${node.id}/codex-cli`,
+        {
+          method: "POST",
+          body: "{}",
+          signal: AbortSignal.timeout(245000),
+        },
+      );
+      setMessage(`Codex ${result.version} 已安装`);
+    } catch (error) {
+      setMessage((error as Error).message);
+    } finally {
+      setUpdating(false);
+    }
+  }
+  return (
+    <>
+      <button
+        className="management-action-secondary"
+        disabled={
+          !node.online ||
+          !node.capabilities?.includes("codex-cli-install-v1") ||
+          updating
+        }
+        title={
+          node.capabilities?.includes("codex-cli-install-v1")
+            ? "从 npm 镜像安装或更新 Codex"
+            : "请先更新节点 Agent"
+        }
+        onClick={() => void updateCodex()}
+      >
+        {updating ? "更新中…" : "安装或更新 Codex"}
+      </button>
+      {message && <span role="status">{message}</span>}
+    </>
+  );
+}
+
 export function NodesPanel({
   nodes,
   terminals,
@@ -273,6 +319,7 @@ export function NodesPanel({
             <HardwareDetails node={n} />
             <div className="node-management-actions">
               <div className="node-primary-actions">
+                <CodexUpdateButton node={n} />
                 <button
                   className="management-action-open"
                   onClick={() => onProxy(n)}
