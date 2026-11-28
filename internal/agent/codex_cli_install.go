@@ -19,9 +19,32 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"workdeck/internal/protocol"
 )
 
 var codexVersionPattern = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
+
+func inspectCodexCLI(ctx context.Context) (*protocol.CodexCLIStatus, error) {
+	path, err := exec.LookPath("codex")
+	if errors.Is(err, exec.ErrNotFound) {
+		return &protocol.CodexCLIStatus{}, nil
+	}
+	if err != nil {
+		return nil, errors.New("无法检查 Codex 命令")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	output, err := exec.CommandContext(ctx, path, "--version").Output()
+	if err != nil {
+		return nil, errors.New("已找到 Codex，但无法读取版本")
+	}
+	version := strings.TrimSpace(string(output))
+	if len(version) > 128 || !strings.HasPrefix(version, "codex-cli ") {
+		return nil, errors.New("已找到 Codex，但版本输出无法识别")
+	}
+	return &protocol.CodexCLIStatus{Installed: true, Version: strings.TrimPrefix(version, "codex-cli ")}, nil
+}
 
 type codexPackage struct {
 	Version string `json:"version"`

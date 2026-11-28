@@ -173,6 +173,7 @@ func (h *Hub) Handler() http.Handler {
 	m.HandleFunc("PATCH /api/nodes/{id}", h.protected(h.renameNode))
 	m.HandleFunc("POST /api/nodes/{id}/codex-hooks", h.protected(h.installNodeCodexHooks))
 	m.HandleFunc("POST /api/nodes/{id}/codex-cli", h.protected(h.installNodeCodexCLI))
+	m.HandleFunc("GET /api/nodes/{id}/codex-cli", h.protected(h.nodeCodexCLIStatus))
 	m.HandleFunc("DELETE /api/nodes/{id}/codex-hooks", h.protected(h.installNodeCodexHooks))
 	m.HandleFunc("GET /api/nodes/{id}/directories", h.protected(h.directories))
 	m.HandleFunc("POST /api/agent/enroll", h.enroll)
@@ -449,6 +450,25 @@ func (h *Hub) installNodeCodexCLI(w http.ResponseWriter, r *http.Request, l logi
 		return
 	}
 	respond(w, 200, map[string]string{"version": result.Version})
+}
+
+func (h *Hub) nodeCodexCLIStatus(w http.ResponseWriter, r *http.Request, l login) {
+	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+	defer cancel()
+	result, err := h.command(ctx, r.PathValue("id"), protocol.Message{Type: "codex.cli.status"})
+	if err != nil {
+		failure(w, 503, "无法检查 Codex，请检查节点连接")
+		return
+	}
+	if result.Error != "" {
+		failure(w, 400, result.Error)
+		return
+	}
+	if result.CodexCLIStatus == nil {
+		failure(w, 503, "节点未返回 Codex 状态，请更新节点 Agent")
+		return
+	}
+	respond(w, 200, result.CodexCLIStatus)
 }
 
 type codexDB interface {

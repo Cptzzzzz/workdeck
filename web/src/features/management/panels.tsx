@@ -1,5 +1,5 @@
 import { Select } from "../../components/select";
-import { useState, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import {
   LogOut,
   Plus,
@@ -194,6 +194,36 @@ export function SessionsPanel({
 export function CodexUpdateButton({ node }: { node: ComputeNode }) {
   const [updating, setUpdating] = useState(false);
   const [message, setMessage] = useState("");
+  const [status, setStatus] = useState<{
+    installed: boolean;
+    version?: string;
+  } | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [checkError, setCheckError] = useState("");
+  const [refresh, setRefresh] = useState(0);
+  const supported = !!node.capabilities?.includes("codex-cli-status-v1");
+  useEffect(() => {
+    setStatus(null);
+    setCheckError("");
+    if (!node.online || !supported) {
+      setChecking(false);
+      return;
+    }
+    const controller = new AbortController();
+    setChecking(true);
+    api<{ installed: boolean; version?: string }>(
+      `/nodes/${node.id}/codex-cli`,
+      { signal: controller.signal },
+    )
+      .then(setStatus)
+      .catch((error) => {
+        if (!controller.signal.aborted) setCheckError((error as Error).message);
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setChecking(false);
+      });
+    return () => controller.abort();
+  }, [node.id, node.online, supported, refresh]);
   async function updateCodex() {
     setUpdating(true);
     setMessage("");
@@ -207,6 +237,7 @@ export function CodexUpdateButton({ node }: { node: ComputeNode }) {
         },
       );
       setMessage(`Codex ${result.version} 已安装`);
+      setRefresh((value) => value + 1);
     } catch (error) {
       setMessage((error as Error).message);
     } finally {
@@ -214,7 +245,24 @@ export function CodexUpdateButton({ node }: { node: ComputeNode }) {
     }
   }
   return (
-    <>
+    <div className="codex-cli-control">
+      <span className="codex-cli-status" role="status">
+        {!node.online
+          ? "Codex 状态：节点离线"
+          : !supported
+            ? node.capabilities?.includes("codex-accounts-v1")
+              ? "已检测到 Codex · 更新 Agent 可查看版本"
+              : "Codex 状态未知 · 请更新 Agent"
+            : checking
+              ? "正在检查 Codex…"
+              : checkError
+                ? `检查失败：${checkError}`
+                : status?.installed
+                  ? `已安装 Codex ${status.version || "（版本未知）"}`
+                  : status
+                    ? "未安装 Codex"
+                    : "Codex 状态未知"}
+      </span>
       <button
         className="management-action-secondary"
         disabled={
@@ -229,10 +277,24 @@ export function CodexUpdateButton({ node }: { node: ComputeNode }) {
         }
         onClick={() => void updateCodex()}
       >
-        {updating ? "更新中…" : "安装或更新 Codex"}
+        {updating
+          ? "安装中…"
+          : status
+            ? status.installed
+              ? "更新 Codex"
+              : "安装 Codex"
+            : "安装或更新 Codex"}
       </button>
+      {checkError && node.online && (
+        <button
+          className="management-action-secondary"
+          onClick={() => setRefresh((value) => value + 1)}
+        >
+          重新检查
+        </button>
+      )}
       {message && <span role="status">{message}</span>}
-    </>
+    </div>
   );
 }
 

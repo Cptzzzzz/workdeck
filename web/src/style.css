@@ -1789,6 +1789,16 @@ main {
   display: flex;
   gap: 14px;
 }
+.codex-cli-control {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.codex-cli-status {
+  color: var(--muted, #92a6a0);
+  font-size: 12px;
+}
 .node-detail .node-actions button {
   margin-left: 0;
 }

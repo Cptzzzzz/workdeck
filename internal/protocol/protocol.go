@@ -60,6 +60,12 @@ type NodeHardware struct {
 	Disks         []HardwareDisk   `json:"disks,omitempty"`
 	GPUs          []HardwareGPU    `json:"gpus,omitempty"`
 }
+
+// CodexCLIStatus describes the executable visible to the agent service user.
+type CodexCLIStatus struct {
+	Installed bool   `json:"installed"`
+	Version   string `json:"version,omitempty"`
+}
 type HardwareMemory struct {
 	Vendor    string `json:"vendor,omitempty"`
 	Model     string `json:"model,omitempty"`
@@ -77,6 +83,7 @@ type HardwareGPU struct {
 }
 
 type Message struct {
+	CodexCLIStatus  *CodexCLIStatus    `json:"codex_cli_status,omitempty"`
 	AccountID       string             `json:"account_id,omitempty"`
 	AccountProxy    string             `json:"account_proxy,omitempty"`
 	DeviceLogin     *CodexDeviceLogin  `json:"device_login,omitempty"`
