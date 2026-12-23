@@ -209,6 +209,9 @@ func (h *Hub) changePassword(w http.ResponseWriter, r *http.Request, l login) {
 		_, err = tx.Exec("DELETE FROM logins WHERE username=? AND hash<>?", l.Username, l.Hash)
 	}
 	if err == nil {
+		_, err = tx.Exec("DELETE FROM ssh_clients")
+	}
+	if err == nil {
 		err = tx.Commit()
 	}
 	if err != nil {

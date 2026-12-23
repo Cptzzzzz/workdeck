@@ -14,6 +14,7 @@ import { codexStatus, isCodexTask } from "../../codex-status";
 import { FeishuSettings } from "./feishu-settings";
 import { HardwareDetails } from "./hardware-details";
 import { api } from "../../services/api";
+import { SSHClients } from "./ssh-clients";
 import {
   DEFAULT_FONT_SIZE,
   MAX_FONT_SIZE,
@@ -561,6 +562,7 @@ export function SettingsPanel({
       <p className="modal-description">
         仅在本设备页面打开并保持登录时生效；首次打开不会补发旧通知。浏览器需要允许通知。
       </p>
+      <SSHClients />
       <FeishuSettings />
     </div>
   );

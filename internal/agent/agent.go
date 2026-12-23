@@ -144,6 +144,9 @@ func (a *Agent) inventory(ctx context.Context, socket *protocol.Socket) error {
 	}
 	message := protocol.Message{Type: "inventory", RunUser: account.Username, Hostname: host, Platform: runtime.GOOS + "/" + runtime.GOARCH, Home: home, Shell: a.sessions.shell, Version: a.version, Hardware: a.hardwareSnapshot(), Sessions: sessions, Complete: snapshotErr == nil, BootID: a.sessions.bootID, Capabilities: []string{"terminal-purge-v1", "directories", "full-inventory", "workspace-control-v1", "workspace-files-v1", "workspace-create-v1", "workspace-rename-v1", "workspace-delete-v1", "workspace-file-direct-v1", "workspace-watch-v1", "workspace-archive-v1", "workspace-pending-v1", "codex-hooks-v1", "managed-codex-v1", "codex-history-v1", "hardware-inventory-v1"}}
 	message.Capabilities = append(message.Capabilities, "codex-cli-install-v1", "codex-cli-status-v1")
+	if os.Getenv("WORKDECK_SSH") == "1" {
+		message.Capabilities = append(message.Capabilities, "ssh-v1")
+	}
 	if _, err := exec.LookPath("codex"); err == nil {
 		message.Capabilities = append(message.Capabilities, protocol.CodexAccountsCapability, protocol.CodexConversationCapability, protocol.CodexNativeJumpCapability)
 	}
@@ -199,6 +202,7 @@ func (a *Agent) connected(parent context.Context) error {
 	close(lastMutation)
 	workspaceSlots := make(chan struct{}, 8)
 	fileSlots := make(chan struct{}, 16)
+	sshSlots := make(chan struct{}, 16)
 	defer func() { cancel(); jobs.Wait() }()
 	for {
 		var msg protocol.Message
@@ -206,6 +210,17 @@ func (a *Agent) connected(parent context.Context) error {
 			return err
 		}
 		switch msg.Type {
+		case "ssh.attach":
+			if os.Getenv("WORKDECK_SSH") != "1" {
+				continue
+			}
+			select {
+			case sshSlots <- struct{}{}:
+			default:
+				continue
+			}
+			jobs.Add(1)
+			go func() { defer jobs.Done(); defer func() { <-sshSlots }(); _ = a.attachSSH(ctx, msg) }()
 		case "codex.notice.ack":
 			a.ackCodexNotice(msg.RequestID)
 		case "hub.transport":

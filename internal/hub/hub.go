@@ -86,6 +86,8 @@ type Hub struct {
 	downloadResumes     map[string]*fileBrowserTicket
 	filePending         map[string]*fileAgentTicket
 	fileConnections     map[string]*fileConnection
+	sshPending          map[string]*sshPending
+	sshConnections      map[string]*sshConnection
 	stateSubscribers    map[chan struct{}]struct{}
 	migrationMu         sync.Mutex
 	migrationTickets    map[string]migrationTicket
@@ -149,6 +151,15 @@ func (h *Hub) Handler() http.Handler {
 	m.HandleFunc("POST /api/integrations/feishu/test", h.protected(h.feishuTest))
 	m.HandleFunc("GET /api/state", h.protected(h.state))
 	m.HandleFunc("GET /api/events", h.protected(h.stateEvents))
+	m.HandleFunc("POST /api/ssh/clients", h.protected(h.createSSHClient))
+	m.HandleFunc("GET /api/ssh/clients", h.protected(h.listSSHClients))
+	m.HandleFunc("DELETE /api/ssh/clients/{id}", h.protected(h.deleteSSHClient))
+	m.HandleFunc("GET /api/ssh/nodes", h.sshNodes)
+	m.HandleFunc("GET /api/ssh/terminals", h.sshTerminals)
+	m.HandleFunc("DELETE /api/ssh/terminals/{id}", h.sshDeleteTerminal)
+	m.HandleFunc("DELETE /api/ssh/client", h.revokeOwnSSHClient)
+	m.HandleFunc("GET /api/ssh/nodes/{id}/connect", h.sshClientSocket)
+	m.HandleFunc("GET /api/agent/ssh", h.sshAgentSocket)
 	m.HandleFunc("POST /api/enrollments", h.protected(h.newEnrollment))
 	m.HandleFunc("POST /api/terminals", h.protected(h.createTerminal))
 	m.HandleFunc("PATCH /api/terminals/{id}", h.protected(h.renameTerminal))
@@ -857,6 +868,7 @@ func (h *Hub) revokeNode(w http.ResponseWriter, r *http.Request, l login) {
 	}
 	h.mu.Lock()
 	h.cancelFileConnectionsLocked(func(c *fileConnection) bool { return c.nodeID == id })
+	h.cancelSSHConnectionsLocked(func(c *sshConnection) bool { return c.nodeID == id })
 	h.removeFileTicketsLocked(func(t *fileBrowserTicket) bool { return t.nodeID == id })
 	if a := h.agents[id]; a != nil {
 		a.socket.Close()
@@ -1201,6 +1213,7 @@ func (h *Hub) controlSocket(w http.ResponseWriter, r *http.Request) {
 	h.agents[node] = a
 	if old != nil {
 		h.cancelFileConnectionsLocked(func(c *fileConnection) bool { return c.agent == old })
+		h.cancelSSHConnectionsLocked(func(c *sshConnection) bool { return c.agent == old })
 		old.socket.Close()
 	}
 	h.mu.Unlock()
@@ -1211,6 +1224,7 @@ func (h *Hub) controlSocket(w http.ResponseWriter, r *http.Request) {
 		if h.agents[node] == a {
 			delete(h.agents, node)
 			h.cancelFileConnectionsLocked(func(c *fileConnection) bool { return c.agent == a })
+			h.cancelSSHConnectionsLocked(func(c *sshConnection) bool { return c.agent == a })
 			for _, at := range h.attachments {
 				if at.nodeID == node {
 					at.cancel()
@@ -1280,6 +1294,7 @@ func (h *Hub) closeLogin(hash string) {
 func (h *Hub) closeOtherLogins(hash string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.cancelSSHConnectionsLocked(func(c *sshConnection) bool { return true })
 	h.cancelFileConnectionsLocked(func(c *fileConnection) bool { return c.loginHash != hash })
 	h.removeFileTicketsLocked(func(t *fileBrowserTicket) bool { return t.loginHash != hash })
 	for _, a := range h.attachments {

@@ -23,7 +23,7 @@ def output(*args, cwd=ROOT):
 
 def main():
     modules = {}
-    for package in json_stream(output("go", "list", "-deps", "-json", "./cmd/workdeck")):
+    for package in json_stream(output("go", "list", "-deps", "-json", "./cmd/workdeck", "./cmd/workdeck-cli")):
         module = package.get("Module", {})
         if module and not module.get("Main"):
             modules[module["Path"]] = (module["Version"], Path(module["Dir"]))
